@@ -25,7 +25,7 @@ Options:
 
 ## Building from Source
 
-Tested with [Zig](https://ziglang.org/) `0.11.0-dev.3883+7166407d8`.
+Tested with [Zig](https://ziglang.org/) `0.16.0`.
 
 ```
 zig build

@@ -2,10 +2,10 @@
   description = "Poop - performance optimizer observation platform";
 
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs/nixos-24.11";
+    nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
     zig.url = "github:mitchellh/zig-overlay";
-    zls.url = "github:zigtools/zls";
+    zls.url = "github:zigtools/zls/494486203c3a48927f2383aa3d5ce5fca112186d";
 
     # Used for shell.nix
     flake-compat = {
@@ -40,7 +40,7 @@
         pkgs = import nixpkgs { inherit overlays system; };
       in
       rec {
-        commonInputs = with pkgs; [ zigpkgs.master ];
+        commonInputs = with pkgs; [ zigpkgs."0.16.0" ];
 
         packages.default = packages.poop;
         packages.poop = pkgs.stdenv.mkDerivation {
