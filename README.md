@@ -2,6 +2,8 @@
 
 Stop flushing your performance down the drain.
 
+**NOTE** This is a fork of Andrew Kelley's [poop](https://github.com/andrewrk/poop).
+
 ## Overview
 
 This command line tool uses Linux's `perf_event_open` functionality to compare the performance of multiple commands
