@@ -1,10 +1,11 @@
 const std = @import("std");
-const PERF = std.os.linux.PERF;
 const fd_t = std.posix.fd_t;
 const pid_t = std.os.pid_t;
 const assert = std.debug.assert;
 const progress = @import("./progress.zig");
 const MAX_SAMPLES = 10000;
+const builtin = @import("builtin");
+const native_os = builtin.os.tag;
 
 const usage_text =
     \\Usage: poop [options] <command1> ... <commandN>
@@ -19,17 +20,9 @@ const usage_text =
     \\
 ;
 
-const PerfMeasurement = struct {
-    name: []const u8,
-    config: PERF.COUNT.HW,
-};
-
-const perf_measurements = [_]PerfMeasurement{
-    .{ .name = "cpu_cycles", .config = PERF.COUNT.HW.CPU_CYCLES },
-    .{ .name = "instructions", .config = PERF.COUNT.HW.INSTRUCTIONS },
-    .{ .name = "cache_references", .config = PERF.COUNT.HW.CACHE_REFERENCES },
-    .{ .name = "cache_misses", .config = PERF.COUNT.HW.CACHE_MISSES },
-    .{ .name = "branch_misses", .config = PERF.COUNT.HW.BRANCH_MISSES },
+const Perf = switch (native_os) {
+    .linux => @import("linux.zig").Perf,
+    else => @compileError("unsupported OS"),
 };
 
 const Command = struct {
@@ -180,7 +173,9 @@ pub fn main(init: std.process.Init.Minimal) !void {
         },
     };
 
-    var perf_fds: [perf_measurements.len]fd_t = @splat(-1);
+    var perf: Perf = .init();
+    defer perf.deinit();
+
     var samples_buf: [MAX_SAMPLES]Sample = undefined;
 
     for (commands.items, 1..) |*command, command_n| {
@@ -202,25 +197,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
             sample_index < samples_buf.len) : (sample_index += 1)
         {
             if (terminal.mode != .no_color) try bar.render(io);
-            for (perf_measurements, &perf_fds) |measurement, *perf_fd| {
-                var attr: std.os.linux.perf_event_attr = .{
-                    .type = PERF.TYPE.HARDWARE,
-                    .config = @intFromEnum(measurement.config),
-                    .flags = .{
-                        .disabled = true,
-                        .exclude_kernel = true,
-                        .exclude_hv = true,
-                        .inherit = true,
-                        .enable_on_exec = true,
-                    },
-                };
-                perf_fd.* = std.posix.perf_event_open(&attr, 0, -1, perf_fds[0], PERF.FLAG.FD_CLOEXEC) catch |err| {
-                    std.debug.panic("unable to open perf event: {t}\n", .{err});
-                };
-            }
 
-            _ = std.os.linux.ioctl(perf_fds[0], PERF.EVENT_IOC.DISABLE, PERF.IOC_FLAG_GROUP);
-            _ = std.os.linux.ioctl(perf_fds[0], PERF.EVENT_IOC.RESET, PERF.IOC_FLAG_GROUP);
+            perf.start();
 
             const start = std.Io.Timestamp.now(io, .awake);
 
@@ -255,7 +233,9 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 std.process.exit(1);
             };
             const duration = start.untilNow(io, .awake);
-            _ = std.os.linux.ioctl(perf_fds[0], PERF.EVENT_IOC.DISABLE, PERF.IOC_FLAG_GROUP);
+
+            perf.stop();
+
             const peak_rss = child.resource_usage_statistics.getMaxRss() orelse 0;
 
             switch (term) {
@@ -299,16 +279,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
             samples_buf[sample_index] = .{
                 .wall_time = @intCast(duration.toNanoseconds()),
                 .peak_rss = peak_rss,
-                .cpu_cycles = readPerfFd(perf_fds[0]),
-                .instructions = readPerfFd(perf_fds[1]),
-                .cache_references = readPerfFd(perf_fds[2]),
-                .cache_misses = readPerfFd(perf_fds[3]),
-                .branch_misses = readPerfFd(perf_fds[4]),
+                .cpu_cycles = perf.cpuCycles(),
+                .instructions = perf.instructions(),
+                .cache_references = perf.cacheReferences(),
+                .cache_misses = perf.cacheMisses(),
+                .branch_misses = perf.branchMisses(),
             };
-            for (&perf_fds) |*perf_fd| {
-                _ = std.os.linux.close(perf_fd.*);
-                perf_fd.* = -1;
-            }
 
             if (terminal.mode != .no_color) {
                 bar.estimate = est_total: {
@@ -408,15 +384,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
 fn parseCmd(arena: std.mem.Allocator, list: *std.ArrayList([]const u8), cmd: []const u8) !void {
     var it = std.mem.tokenizeScalar(u8, cmd, ' ');
     while (it.next()) |s| try list.append(arena, s);
-}
-
-fn readPerfFd(fd: fd_t) usize {
-    var result: usize = 0;
-    const n = std.posix.read(fd, std.mem.asBytes(&result)) catch |err| {
-        std.debug.panic("unable to read perf fd: {s}\n", .{@errorName(err)});
-    };
-    assert(n == @sizeOf(usize));
-    return result;
 }
 
 const Measurement = struct {
