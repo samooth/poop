@@ -59,7 +59,12 @@
         };
 
         devShells.default = pkgs.mkShell {
-          buildInputs = commonInputs ++ (with pkgs; [ zlspkgs.default ]);
+          buildInputs =
+            commonInputs
+            ++ (with pkgs; [
+              zlspkgs.default
+              llvmPackages.lldb
+            ]);
         };
 
         # For compatibility with older versions of the `nix` binary

@@ -1,61 +1,33 @@
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub fn build(b: *std.Build) void {
+    const io = b.graph.io;
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const exe = b.addExecutable(.{
-        .name = "poop",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .strip = b.option(bool, "strip", "strip the binary"),
-            .link_libc = true,
-        }),
+    const main = b.addModule("poop", .{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = b.option(bool, "strip", "strip the binary"),
+        .link_libc = true,
     });
 
-    b.installArtifact(exe);
+    const exe = b.addExecutable(.{
+        .name = "poop",
+        .root_module = main,
+    });
 
-    const release = b.step("release", "make an upstream binary release");
-    const release_targets = [_]std.Target.Query{
-        .{
-            .cpu_arch = .aarch64,
-            .os_tag = .linux,
-        },
-        .{
-            .cpu_arch = .x86_64,
-            .os_tag = .linux,
-        },
-        .{
-            .cpu_arch = .x86,
-            .os_tag = .linux,
-        },
-        .{
-            .cpu_arch = .riscv64,
-            .os_tag = .linux,
-        },
-    };
-    for (release_targets) |target_query| {
-        const resolved_target = b.resolveTargetQuery(target_query);
-        const t = resolved_target.result;
-        const rel_exe = b.addExecutable(.{
-            .name = "poop",
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("src/main.zig"),
-                .target = resolved_target,
-                .optimize = .ReleaseSafe,
-                .strip = true,
-                .link_libc = true,
-            }),
-        });
-
-        const install = b.addInstallArtifact(rel_exe, .{});
-        install.dest_dir = .prefix;
-        install.dest_sub_path = b.fmt("{s}-{s}-{s}", .{
-            @tagName(t.cpu.arch), @tagName(t.os.tag), rel_exe.name,
-        });
-
-        release.dependOn(&install.step);
+    if ((comptime builtin.target.os.tag.isDarwin()) and target.result.os.tag.isDarwin()) {
+        if (std.zig.system.darwin.getSdk(b.allocator, io, &target.result)) |sdk| {
+            main.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "/System/Library/PrivateFrameworks/" }) });
+        } else {
+            @panic("no Apple SDK found");
+        }
+        main.linkFramework("kperf", .{});
+        main.linkFramework("kperfdata", .{});
     }
+
+    b.installArtifact(exe);
 }

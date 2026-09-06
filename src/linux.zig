@@ -28,7 +28,7 @@ fn readPerfFd(fd: fd_t) usize {
 pub const Perf = struct {
     perf_fds: [perf_measurements.len]fd_t = @splat(-1),
 
-    pub fn init() Perf {
+    pub fn init() !Perf {
         var perf_fds: [perf_measurements.len]fd_t = @splat(-1);
 
         for (perf_measurements, &perf_fds) |measurement, *perf_fd| {
@@ -45,6 +45,7 @@ pub const Perf = struct {
             };
             perf_fd.* = std.posix.perf_event_open(&attr, 0, -1, perf_fds[0], PERF.FLAG.FD_CLOEXEC) catch |err| {
                 std.debug.panic("unable to open perf event: {t}\n", .{err});
+                return err;
             };
         }
 
