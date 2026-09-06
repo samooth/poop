@@ -22,6 +22,7 @@ const usage_text =
 
 const Perf = switch (native_os) {
     .linux => @import("linux.zig").Perf,
+    .macos => @import("darwin.zig").Perf,
     else => @compileError("unsupported OS"),
 };
 
