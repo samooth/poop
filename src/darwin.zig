@@ -13,11 +13,20 @@ extern "kperfdata" fn kpep_config_create(db: *kpep_db, config: *?*kpep_config) c
 extern "kperfdata" fn kpep_config_free(config: *kpep_config) void;
 extern "kperfdata" fn kpep_config_force_counters(config: *kpep_config) c_int;
 extern "kperfdata" fn kpep_config_add_event(config: *kpep_config, ev: **kpep_event, flag: u32, err: *u32) c_int;
+extern "kperfdata" fn kpep_config_kpc_classes(config: *kpep_config, classes: *u32) c_int;
+extern "kperfdata" fn kpep_config_kpc_count(config: *kpep_config, count: *usize) c_int;
+extern "kperfdata" fn kpep_config_kpc_map(config: *kpep_config, buf: [*]usize, buf_size: usize) c_int;
+extern "kperfdata" fn kpep_config_kpc(config: *kpep_config, buf: [*]kpc_config_t, buf_size: usize) c_int;
 
 extern "kperf" fn kpc_force_all_ctrs_get(val: *c_int) c_int;
+extern "kperf" fn kpc_force_all_ctrs_set(val: c_int) c_int;
+extern "kperf" fn kpc_set_config(classes: u32, config: [*]kpc_config_t) c_int;
+extern "kperf" fn kpc_get_counter_count(classes: u32) u32;
 
 const kpep_db = opaque {};
 const kpep_config = opaque {};
+
+const kpc_config_t = u64;
 
 const kpep_event = extern struct {
     name: [*:0]const u8,
@@ -32,18 +41,84 @@ const kpep_event = extern struct {
     is_fixed: u8,
 };
 
-pub const KpcError = error{
+const KPC_CLASS = struct {
+    const FIXED: u32 = 0;
+    const CONFIGURABLE: u32 = 1;
+    const FIXED_MASK: u32 = 1 << KPC_CLASS.FIXED;
+    const CONFIGURABLE_MASK: u32 = 1 << KPC_CLASS.CONFIGURABLE;
+};
+const KPC_MAX_COUNTERS: u32 = 32;
+
+const KPEP_CONFIG_ERROR = enum(c_int) {
+    NONE = 0,
+    INVALID_ARGUMENT = 1,
+    OUT_OF_MEMORY = 2,
+    IO = 3,
+    BUFFER_TOO_SMALL = 4,
+    CUR_SYSTEM_UNKNOWN = 5,
+    DB_PATH_INVALID = 6,
+    DB_NOT_FOUND = 7,
+    DB_ARCH_UNSUPPORTED = 8,
+    DB_VERSION_UNSUPPORTED = 9,
+    DB_CORRUPT = 10,
+    EVENT_NOT_FOUND = 11,
+    CONFLICTING_EVENTS = 12,
+    COUNTERS_NOT_FORCED = 13,
+    EVENT_UNAVAILABLE = 14,
+    ERRNO = 15,
+    _,
+};
+
+pub const Error = error{
     RootPermissionRequired,
-    AddEventFailed,
+    InvalidArgument,
+    OutOfMemory,
+    InputOutput,
+    BufferTooSmall,
+    CurrentSystemUnknown,
+    DbPathInvalid,
+    DbNotFound,
+    DbArchUnsupported,
+    DbVersionUnsupported,
+    DbCorrupt,
     EventNotFound,
+    ConflictingEvents,
+    CountersNotForced,
+    EventUnavailable,
+    Errno,
     Unexpected,
 };
 
-fn errno(res: c_int) KpcError!void {
+fn kpep_error(res: c_int) Error!void {
+    switch (@as(KPEP_CONFIG_ERROR, @enumFromInt(res))) {
+        .NONE => {},
+        .INVALID_ARGUMENT => return error.InvalidArgument,
+        .OUT_OF_MEMORY => return error.OutOfMemory,
+        .IO => return error.InputOutput,
+        .BUFFER_TOO_SMALL => return error.BufferTooSmall,
+        .CUR_SYSTEM_UNKNOWN => return error.CurrentSystemUnknown,
+        .DB_PATH_INVALID => return error.DbPathInvalid,
+        .DB_NOT_FOUND => return error.DbNotFound,
+        .DB_ARCH_UNSUPPORTED => return error.DbArchUnsupported,
+        .DB_VERSION_UNSUPPORTED => return error.DbVersionUnsupported,
+        .DB_CORRUPT => return error.DbCorrupt,
+        .EVENT_NOT_FOUND => return error.EventNotFound,
+        .CONFLICTING_EVENTS => return error.ConflictingEvents,
+        .COUNTERS_NOT_FORCED => return error.CountersNotForced,
+        .EVENT_UNAVAILABLE => return error.EventUnavailable,
+        .ERRNO => return error.Errno,
+        else => {
+            std.debug.print("unexpected kpep error code: {d}\n", .{res});
+            return error.Unexpected;
+        },
+    }
+}
+
+fn kpc_error(res: c_int) Error!void {
     switch (res) {
         0 => {},
         else => {
-            std.debug.print("unexpected error code: {d}\n", .{res});
+            std.debug.print("unexpected kpc error code: {d}\n", .{res});
             return error.Unexpected;
         },
     }
@@ -72,24 +147,34 @@ pub const Perf = struct {
     db: *kpep_db,
     config: *kpep_config,
     events: [perf_event_names.len]PerfEvent,
+    classes: u32,
+    // Registers array contains reg_count elements.
+    registers: [KPC_MAX_COUNTERS]kpc_config_t,
+    reg_count: usize,
+    // Counter map contains events.len elements and NOT counter_count which may come as a surprise.
+    counter_map: [KPC_MAX_COUNTERS]usize,
+    counter_count: u32,
 
-    pub fn init() KpcError!Perf {
+    pub fn init() Error!Perf {
         var force_attrs: c_int = 0;
         if (kpc_force_all_ctrs_get(&force_attrs) != 0) return error.RootPermissionRequired;
         std.debug.print("force_attrs = {d}\n", .{force_attrs});
 
-        var db: ?*kpep_db = null;
-        try errno(kpep_db_create(null, &db));
+        var db_ptr: ?*kpep_db = null;
+        try kpep_error(kpep_db_create(null, &db_ptr));
+        const db = db_ptr.?;
 
         std.debug.print("{?}\n", .{db});
 
-        var config: ?*kpep_config = null;
-        try errno(kpep_config_create(db.?, &config));
-        try errno(kpep_config_force_counters(config.?));
+        var config_ptr: ?*kpep_config = null;
+        try kpep_error(kpep_config_create(db, &config_ptr));
+        const config = config_ptr.?;
+
+        try kpep_error(kpep_config_force_counters(config));
 
         var events: [perf_event_names.len]PerfEvent = undefined;
         for (perf_event_names, &events) |event_name, *out| {
-            const event = try addEvent(db.?, config.?, event_name);
+            const event = try addEvent(db, config, event_name);
             std.debug.print("successfully added event '{s}': {s} {s}\n\t{any}\n", .{
                 event.name,
                 if (event.ev.description) |desc| desc else "",
@@ -99,10 +184,35 @@ pub const Perf = struct {
             out.* = event;
         }
 
+        var classes: u32 = 0;
+        var reg_count: usize = 0;
+        var registers: [KPC_MAX_COUNTERS]kpc_config_t = undefined;
+        var counter_map: [KPC_MAX_COUNTERS]usize = undefined;
+
+        try kpep_error(kpep_config_kpc_classes(config, &classes));
+        try kpep_error(kpep_config_kpc_count(config, &reg_count));
+        try kpep_error(kpep_config_kpc_map(config, &counter_map, counter_map.len * @sizeOf(usize)));
+        try kpep_error(kpep_config_kpc(config, &registers, registers.len * @sizeOf(kpc_config_t)));
+
+        try kpc_error(kpc_force_all_ctrs_set(1));
+
+        if (classes & KPC_CLASS.CONFIGURABLE_MASK != 0 and reg_count > 0) {
+            try kpc_error(kpc_set_config(classes, &registers));
+        }
+
+        const counter_count = kpc_get_counter_count(classes);
+        std.debug.print("classes={d}, counter_count={d}, reg_count={d}\n", .{ classes, counter_count, reg_count });
+        std.debug.print("counter_map={any}, registers={any}\n", .{ counter_map[0..events.len], registers[0..reg_count] });
+
         return Perf{
-            .db = db.?,
-            .config = config.?,
+            .db = db,
+            .config = config,
             .events = events,
+            .classes = classes,
+            .registers = registers,
+            .reg_count = reg_count,
+            .counter_map = counter_map,
+            .counter_count = counter_count,
         };
     }
 
@@ -111,21 +221,19 @@ pub const Perf = struct {
         kpep_config_free(perf.config);
     }
 
-    fn addEvent(db: *kpep_db, config: *kpep_config, event_name: PerfEventName) KpcError!PerfEvent {
+    fn addEvent(db: *kpep_db, config: *kpep_config, event_name: PerfEventName) Error!PerfEvent {
         var ev: ?*kpep_event = null;
         var event = for (event_name.aliases) |maybe_name| {
             if (maybe_name) |name| {
-                if (kpep_db_event(db, name.ptr, &ev) != 0) continue;
+                kpep_error(kpep_db_event(db, name.ptr, &ev)) catch continue;
                 if (ev) |v| break PerfEvent{ .name = event_name.name, .ev = v };
             }
         } else return error.EventNotFound;
 
+        // TODO pull actual error from internal db
+        // TODO pretty sure should check for err == error.Errno
         var err: u32 = 0;
-        if (kpep_config_add_event(config, &event.ev, 0, &err) != 0) {
-            std.debug.print("failed to add event '{s}' (conflict: 0x{x})\n", .{ event.name, err });
-            // TODO pull actual error from internal db
-            return error.AddEventFailed;
-        }
+        try kpep_error(kpep_config_add_event(config, &event.ev, 0, &err));
 
         return event;
     }
