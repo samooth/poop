@@ -25,8 +25,21 @@ fn readPerfFd(fd: fd_t) usize {
     return result;
 }
 
+pub const Measurements = struct {
+    duration: std.Io.Duration,
+    peak_rss: usize,
+    measurements: [perf_measurements.len]u64,
+
+    const empty = Measurements{
+        .duration = undefined,
+        .peak_rss = 0,
+        .measurements = undefined,
+    };
+};
+
 pub const Perf = struct {
     perf_fds: [perf_measurements.len]fd_t = @splat(-1),
+    measurements: ?Measurements = null,
 
     pub fn init(gpa: std.mem.Allocator) !Perf {
         _ = gpa;
@@ -60,34 +73,50 @@ pub const Perf = struct {
         }
     }
 
-    pub fn start(perf: *Perf, io: std.Io, pid: std.process.Child.Id) !void {
-        _ = io;
-        _ = pid;
+    pub fn measure(perf: *Perf, io: std.Io, argv: []const []const u8, w: *std.Io.Writer, discarded: *?usize) !std.process.Child.Term {
+        const start = std.Io.Timestamp.now(io, .awake);
+
+        var child = try std.process.spawn(io, .{
+            .argv = argv,
+            .stdin = .inherit,
+            .stdout = .ignore,
+            .stderr = .pipe,
+            .request_resource_usage_statistics = true,
+        });
+
         _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.DISABLE, PERF.IOC_FLAG_GROUP);
         _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.RESET, PERF.IOC_FLAG_GROUP);
-    }
 
-    pub fn stop(perf: *Perf) !void {
+        var buffer: [4096]u8 = undefined;
+        var child_stderr = child.stderr.?.readerStreaming(io, &buffer);
+
+        while (true) {
+            _ = child_stderr.interface.stream(w, .unlimited) catch |err| switch (err) {
+                error.ReadFailed => return child_stderr.err.?,
+                error.WriteFailed => {
+                    discarded.* = try child_stderr.interface.discardRemaining();
+                    break;
+                },
+                error.EndOfStream => break,
+            };
+        }
+
+        const term = child.wait(io) catch |err| {
+            std.debug.print("\nerror: Couldn't execute {s}: {t}\n", .{ argv[0], err });
+            std.process.exit(1);
+        };
+        const duration = start.untilNow(io, .awake);
+
         _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.DISABLE, PERF.IOC_FLAG_GROUP);
-    }
 
-    pub fn cpuCycles(perf: *const Perf) u64 {
-        return readPerfFd(perf.perf_fds[0]);
-    }
+        var measurements: Measurements = .empty;
+        measurements.duration = duration;
+        measurements.peak_rss = child.resource_usage_statistics.getMaxRss() orelse 0;
+        for (&perf.perf_fds, &measurements.measurements) |fd, *measurement| {
+            measurement.* = readPerfFd(fd);
+        }
+        perf.measurements = measurements;
 
-    pub fn instructions(perf: *const Perf) u64 {
-        return readPerfFd(perf.perf_fds[1]);
-    }
-
-    pub fn cacheReferences(perf: *const Perf) u64 {
-        return readPerfFd(perf.perf_fds[2]);
-    }
-
-    pub fn cacheMisses(perf: *const Perf) u64 {
-        return readPerfFd(perf.perf_fds[3]);
-    }
-
-    pub fn branchMisses(perf: *const Perf) u64 {
-        return readPerfFd(perf.perf_fds[4]);
+        return term;
     }
 };

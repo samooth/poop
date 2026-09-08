@@ -199,45 +199,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
         {
             if (terminal.mode != .no_color) try bar.render(io);
 
-            var child = try std.process.spawn(io, .{
-                .argv = command.argv,
-                .stdin = .inherit,
-                .stdout = .ignore,
-                .stderr = .pipe,
-                .request_resource_usage_statistics = true,
-            });
-
-            const start = std.Io.Timestamp.now(io, .awake);
-
-            try perf.start(io, child.id.?);
-
-            var buffer: [4096]u8 = undefined;
-            var child_stderr = child.stderr.?.readerStreaming(io, &buffer);
-
             var stderr_buffer: [4096]u8 = undefined;
             var w = std.Io.Writer.fixed(&stderr_buffer);
             var discarded: ?usize = null;
-
-            while (true) {
-                _ = child_stderr.interface.stream(&w, .unlimited) catch |err| switch (err) {
-                    error.ReadFailed => return child_stderr.err.?,
-                    error.WriteFailed => {
-                        discarded = try child_stderr.interface.discardRemaining();
-                        break;
-                    },
-                    error.EndOfStream => break,
-                };
-            }
-
-            const term = child.wait(io) catch |err| {
-                std.debug.print("\nerror: Couldn't execute {s}: {t}\n", .{ command.argv[0], err });
-                std.process.exit(1);
-            };
-            const duration = start.untilNow(io, .awake);
-
-            try perf.stop();
-
-            const peak_rss = child.resource_usage_statistics.getMaxRss() orelse 0;
+            const term = try perf.measure(io, command.argv, &w, &discarded);
 
             switch (term) {
                 .exited => |code| {
@@ -277,14 +242,27 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 },
             }
 
-            samples_buf[sample_index] = .{
-                .wall_time = @intCast(duration.toNanoseconds()),
-                .peak_rss = peak_rss,
-                .cpu_cycles = perf.cpuCycles(),
-                .instructions = perf.instructions(),
-                .cache_references = perf.cacheReferences(),
-                .cache_misses = perf.cacheMisses(),
-                .branch_misses = perf.branchMisses(),
+            const measurements = perf.measurements.?;
+            samples_buf[sample_index] = switch (builtin.os.tag) {
+                .linux => .{
+                    .wall_time = @intCast(measurements.duration.toNanoseconds()),
+                    .peak_rss = measurements.peak_rss,
+                    .cpu_cycles = measurements.measurements[0],
+                    .instructions = measurements.measurements[1],
+                    .cache_references = measurements.measurements[2],
+                    .cache_misses = measurements.measurements[3],
+                    .branch_misses = measurements.measurements[4],
+                },
+                .macos => .{
+                    .wall_time = @intCast(measurements.duration.toNanoseconds()),
+                    .peak_rss = measurements.peak_rss,
+                    .cpu_cycles = measurements.measurements[0],
+                    .instructions = measurements.measurements[1],
+                    .cache_references = 0,
+                    .cache_misses = measurements.measurements[4],
+                    .branch_misses = measurements.measurements[3],
+                },
+                else => @compileError("unsupported OS"),
             };
 
             if (terminal.mode != .no_color) {

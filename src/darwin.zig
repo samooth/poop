@@ -394,6 +394,18 @@ const PerfEvent = struct {
     ev: *kpep_event,
 };
 
+pub const Measurements = struct {
+    duration: std.Io.Duration,
+    peak_rss: usize,
+    measurements: [perf_event_names.len]u64,
+
+    const empty = Measurements{
+        .duration = undefined,
+        .peak_rss = 0,
+        .measurements = undefined,
+    };
+};
+
 pub const Perf = struct {
     db: *kpep_db,
     config: *kpep_config,
@@ -405,6 +417,7 @@ pub const Perf = struct {
     // Counter map contains events.len elements and NOT counter_count which may come as a surprise.
     counter_map: [KPC_MAX_COUNTERS]usize,
     counter_count: u32,
+    measurements: ?Measurements = null,
 
     pub fn init(gpa: std.mem.Allocator) Error!Perf {
         var force_attrs: c_int = 0;
@@ -516,9 +529,14 @@ pub const Perf = struct {
         return event;
     }
 
-    pub fn start(perf: *Perf, io: std.Io, pid: std.process.Child.Id) !void {
+    pub fn measure(perf: *Perf, io: std.Io, argv: []const []const u8, w: *std.Io.Writer, discarded: *?usize) !std.process.Child.Term {
+        defer _ = kpc_force_all_ctrs_set(0);
+
         try kpc_error(kpc_set_counting(perf.classes));
+        defer _ = kpc_set_counting(0);
+
         try kpc_error(kpc_set_thread_counting(perf.classes));
+        defer _ = kpc_set_thread_counting(0);
 
         _ = try io.sleep(.fromMicroseconds(1000), .awake);
 
@@ -530,14 +548,32 @@ pub const Perf = struct {
         try kpc_error(kperf_action_count_set(KPERF_ACTION_MAX));
         try kpc_error(kperf_timer_count_set(KPERF_TIMER_MAX));
         try kpc_error(kperf_action_samplers_set(actionid, KPERF_SAMPLER.PMC_THREAD));
-        try kpc_error(kperf_action_filter_set_by_pid(actionid, pid));
+
+        const start = std.Io.Timestamp.now(io, .awake);
+
+        var child = try std.process.spawn(io, .{
+            .argv = argv,
+            .stdin = .inherit,
+            .stdout = .ignore,
+            .stderr = .pipe,
+            .request_resource_usage_statistics = true,
+        });
+
+        try kpc_error(kperf_action_filter_set_by_pid(actionid, child.id.?));
+
         try kpc_error(kperf_timer_period_set(actionid, tick));
         try kpc_error(kperf_timer_action_set(actionid, timerid));
         try kpc_error(kperf_timer_pet_set(timerid));
+
         kperf_lightweight_pet_set(true);
+        defer kperf_lightweight_pet_set(false);
+
         try kpc_error(kperf_sample_set(1));
+        defer _ = kperf_sample_set(0);
 
         try kdebug_reset();
+        defer kdebug_reset() catch {};
+
         const nbufs = 1_000_000;
         try kdebug_trace_setbuf(nbufs);
         try kdebug_reinit();
@@ -545,43 +581,40 @@ pub const Perf = struct {
         var kdr: kd_regtype = .empty;
         kdr.type = KDBG.VALCHECK;
         kdr.value1 = KDBG.eventid(DBG.PERF, PERF.KPC, PERF.KPC_DATA_THREAD);
+
         try kdebug_setreg(&kdr);
+
         try kdebug_trace_enable(true);
-    }
+        defer kdebug_trace_enable(false) catch {};
 
-    pub fn stop(perf: *Perf) !void {
-        _ = perf;
-        try kdebug_trace_enable(false);
-        try kdebug_reset();
-        try kpc_error(kperf_sample_set(0));
-        kperf_lightweight_pet_set(false);
-        try kpc_error(kpc_set_counting(0));
-        try kpc_error(kpc_set_thread_counting(0));
-        try kpc_error(kpc_force_all_ctrs_set(0));
-    }
+        var buffer: [4096]u8 = undefined;
+        var child_stderr = child.stderr.?.readerStreaming(io, &buffer);
 
-    pub fn cpuCycles(perf: *const Perf) u64 {
-        _ = perf;
-        return 0;
-    }
+        while (true) {
+            _ = child_stderr.interface.stream(w, .unlimited) catch |err| switch (err) {
+                error.ReadFailed => return child_stderr.err.?,
+                error.WriteFailed => {
+                    discarded.* = try child_stderr.interface.discardRemaining();
+                    break;
+                },
+                error.EndOfStream => break,
+            };
+        }
 
-    pub fn instructions(perf: *const Perf) u64 {
-        _ = perf;
-        return 0;
-    }
+        const term = child.wait(io) catch |err| {
+            std.debug.print("\nerror: Couldn't execute {s}: {t}\n", .{ argv[0], err });
+            std.process.exit(1);
+        };
+        const duration = start.untilNow(io, .awake);
 
-    pub fn cacheReferences(perf: *const Perf) u64 {
-        _ = perf;
-        return 0;
-    }
+        var measurements: Measurements = .empty;
+        measurements.duration = duration;
+        measurements.peak_rss = child.resource_usage_statistics.getMaxRss() orelse 0;
+        for (&measurements.measurements) |*measurement| {
+            measurement.* = 0;
+        }
+        perf.measurements = measurements;
 
-    pub fn cacheMisses(perf: *const Perf) u64 {
-        _ = perf;
-        return 0;
-    }
-
-    pub fn branchMisses(perf: *const Perf) u64 {
-        _ = perf;
-        return 0;
+        return term;
     }
 };
