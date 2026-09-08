@@ -60,12 +60,14 @@ pub const Perf = struct {
         }
     }
 
-    pub fn start(perf: *Perf) void {
+    pub fn start(perf: *Perf, io: std.Io, pid: std.process.Child.Id) !void {
+        _ = io;
+        _ = pid;
         _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.DISABLE, PERF.IOC_FLAG_GROUP);
         _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.RESET, PERF.IOC_FLAG_GROUP);
     }
 
-    pub fn stop(perf: *Perf) void {
+    pub fn stop(perf: *Perf) !void {
         _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.DISABLE, PERF.IOC_FLAG_GROUP);
     }
 

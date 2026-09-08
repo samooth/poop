@@ -199,10 +199,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
         {
             if (terminal.mode != .no_color) try bar.render(io);
 
-            perf.start();
-
-            const start = std.Io.Timestamp.now(io, .awake);
-
             var child = try std.process.spawn(io, .{
                 .argv = command.argv,
                 .stdin = .inherit,
@@ -210,6 +206,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 .stderr = .pipe,
                 .request_resource_usage_statistics = true,
             });
+
+            const start = std.Io.Timestamp.now(io, .awake);
+
+            try perf.start(io, child.id.?);
 
             var buffer: [4096]u8 = undefined;
             var child_stderr = child.stderr.?.readerStreaming(io, &buffer);
@@ -235,7 +235,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             };
             const duration = start.untilNow(io, .awake);
 
-            perf.stop();
+            try perf.stop();
 
             const peak_rss = child.resource_usage_statistics.getMaxRss() orelse 0;
 
