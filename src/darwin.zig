@@ -9,6 +9,8 @@ const std = @import("std");
 extern "kperfdata" fn kpep_db_create(name: ?[*:0]const u8, db: *?*kpep_db) c_int;
 extern "kperfdata" fn kpep_db_free(db: *kpep_db) void;
 extern "kperfdata" fn kpep_db_event(db: *kpep_db, name: [*:0]const u8, ev: *?*kpep_event) c_int;
+extern "kperfdata" fn kpep_db_events(db: *kpep_db, buf: [*]?*const kpep_event, buf_size: usize) c_int;
+extern "kperfdata" fn kpep_db_events_count(db: *kpep_db, count: *usize) c_int;
 extern "kperfdata" fn kpep_config_create(db: *kpep_db, config: *?*kpep_config) c_int;
 extern "kperfdata" fn kpep_config_free(config: *kpep_config) void;
 extern "kperfdata" fn kpep_config_force_counters(config: *kpep_config) c_int;
@@ -39,6 +41,29 @@ const kpep_event = extern struct {
     umask: u8,
     reserved: u8,
     is_fixed: u8,
+};
+
+const kpep_db_internal = extern struct {
+    name: ?[*:0]const u8,
+    cpu_id: ?[*:0]const u8,
+    marketing_name: ?[*:0]const u8,
+    plist_data: ?*const anyopaque,
+    event_map: ?*const anyopaque,
+    event_arr: ?[*]const kpep_event,
+    fixed_event_arr: *const ?[*]const kpep_event,
+    alias_map: ?*const anyopaque,
+    reserved_1: usize,
+    reserved_2: usize,
+    reserved_3: usize,
+    event_count: usize,
+    alias_count: usize,
+    fixed_counter_count: usize,
+    config_counter_count: usize,
+    power_counter_count: usize,
+    architecture: u32,
+    fixed_counter_bits: u32,
+    config_counter_bits: u32,
+    power_counter_bits: u32,
 };
 
 const KPC_CLASS = struct {
@@ -134,8 +159,8 @@ const perf_event_names = [_]PerfEventName{
     .{ .name = "instructions", .aliases = .{ "FIXED_INSTRUCTIONS", null } },
     .{ .name = "branches", .aliases = .{ "INST_BRANCH", null } },
     .{ .name = "branch-misses", .aliases = .{ "BRANCH_MISPRED_NONSPEC", "BRANCH_MISPREDICT" } },
-    .{ .name = "l1d-cache-misses", .aliases = .{ "L1D_CACHE_MISS_LD", "L1D_CACHE_MISS_LD_NONSPEC" } },
-    .{ .name = "l1i-cache-misses", .aliases = .{ "L1I_CACHE_MISS_DEMAND", null } },
+    .{ .name = "l1d-cache-misses-loads", .aliases = .{ "L1D_CACHE_MISS_LD", "L1D_CACHE_MISS_LD_NONSPEC" } },
+    .{ .name = "l1d-cache-misses-stores", .aliases = .{ "L1D_CACHE_MISS_ST", "L1D_CACHE_MISS_ST_NONSPEC" } },
 };
 
 const PerfEvent = struct {
@@ -155,7 +180,7 @@ pub const Perf = struct {
     counter_map: [KPC_MAX_COUNTERS]usize,
     counter_count: u32,
 
-    pub fn init() Error!Perf {
+    pub fn init(gpa: std.mem.Allocator) Error!Perf {
         var force_attrs: c_int = 0;
         if (kpc_force_all_ctrs_get(&force_attrs) != 0) return error.RootPermissionRequired;
         std.debug.print("force_attrs = {d}\n", .{force_attrs});
@@ -165,6 +190,7 @@ pub const Perf = struct {
         const db = db_ptr.?;
 
         std.debug.print("{?}\n", .{db});
+        try listAvailableEvents(db, gpa);
 
         var config_ptr: ?*kpep_config = null;
         try kpep_error(kpep_config_create(db, &config_ptr));
@@ -221,6 +247,34 @@ pub const Perf = struct {
         kpep_config_free(perf.config);
     }
 
+    fn listAvailableEvents(db: *kpep_db, gpa: std.mem.Allocator) Error!void {
+        const db_int: *kpep_db_internal = @ptrCast(@alignCast(db));
+
+        var events_count: usize = 0;
+        try kpep_error(kpep_db_events_count(db, &events_count));
+
+        const events = try gpa.alloc(?*const kpep_event, events_count);
+        defer gpa.free(events);
+        try kpep_error(kpep_db_events(db, events.ptr, events.len * @sizeOf(*kpep_event)));
+
+        std.debug.print("------------------------\n", .{});
+        std.debug.print("PMC database: {s} ({s})\n", .{ db_int.name orelse "unknown", db_int.marketing_name orelse "" });
+        std.debug.print("Fixed counters: {d}\n", .{db_int.fixed_counter_count});
+        std.debug.print("Configurable counters: {d}\n", .{db_int.config_counter_count});
+
+        std.debug.print("Events:\n", .{});
+        for (events) |event| {
+            const ev = event orelse continue;
+            std.debug.print("\t{s}", .{ev.name});
+            if (ev.description) |desc| {
+                std.debug.print(" - {s}", .{desc});
+            }
+            std.debug.print("\n", .{});
+        }
+
+        std.debug.print("------------------------\n", .{});
+    }
+
     fn addEvent(db: *kpep_db, config: *kpep_config, event_name: PerfEventName) Error!PerfEvent {
         var ev: ?*kpep_event = null;
         var event = for (event_name.aliases) |maybe_name| {
@@ -230,8 +284,6 @@ pub const Perf = struct {
             }
         } else return error.EventNotFound;
 
-        // TODO pull actual error from internal db
-        // TODO pretty sure should check for err == error.Errno
         var err: u32 = 0;
         try kpep_error(kpep_config_add_event(config, &event.ev, 0, &err));
 

@@ -28,7 +28,8 @@ fn readPerfFd(fd: fd_t) usize {
 pub const Perf = struct {
     perf_fds: [perf_measurements.len]fd_t = @splat(-1),
 
-    pub fn init() !Perf {
+    pub fn init(gpa: std.mem.Allocator) !Perf {
+        _ = gpa;
         var perf_fds: [perf_measurements.len]fd_t = @splat(-1);
 
         for (perf_measurements, &perf_fds) |measurement, *perf_fd| {
