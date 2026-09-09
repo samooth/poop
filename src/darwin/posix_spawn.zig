@@ -174,23 +174,32 @@ pub fn spawn(
     path: []const u8,
     actions: ?Actions,
     attr: ?Attr,
-    argv: [*:null]?[*:0]u8,
-    envp: [*:null]?[*:0]u8,
+    argv: ?[*:null]?[*:0]u8,
+    envp: ?[*:null]?[*:0]u8,
 ) Error!pid_t {
     const posix_path = try toPosixPath(path);
     return spawnZ(&posix_path, actions, attr, argv, envp);
 }
+
+extern "c" fn posix_spawn(
+    pid: *pid_t,
+    path: [*:0]const u8,
+    actions: ?*const std.c.posix_spawn_file_actions_t,
+    attr: ?*const std.c.posix_spawnattr_t,
+    argv: ?[*:null]const ?[*:0]const u8,
+    env: ?[*:null]const ?[*:0]const u8,
+) c_int;
 
 /// Caller must ensure the path is a valid path to an executable.
 pub fn spawnZ(
     path: [*:0]const u8,
     actions: ?Actions,
     attr: ?Attr,
-    argv: [*:null]?[*:0]u8,
-    envp: [*:null]?[*:0]u8,
+    argv: ?[*:null]?[*:0]u8,
+    envp: ?[*:null]?[*:0]u8,
 ) Error!pid_t {
     var pid: pid_t = undefined;
-    switch (errno(system.posix_spawn(
+    switch (errno(posix_spawn(
         &pid,
         path,
         if (actions) |a| &a.actions else null,
@@ -220,7 +229,7 @@ pub fn spawnZ(
 
 /// Identical to `spawn` but `file` can either be a path to an executable in which case it just calls `spawn`,
 /// or the name of the executable in which case `spawnp` will look it up in PATH.
-pub fn spawnp(file: []const u8, actions: ?Actions, attr: ?Attr, argv: [*:null]?[*:0]u8, envp: [*:null]?[*:0]u8) Error!pid_t {
+pub fn spawnp(file: []const u8, actions: ?Actions, attr: ?Attr, argv: ?[*:null]?[*:0]u8, envp: ?[*:null]?[*:0]u8) Error!pid_t {
     if (std.mem.findScalar(u8, file, '/') == null) blk: {
         var path_buf: [std.posix.PATH_MAX - 1:0]u8 = undefined;
         const envs = std.mem.sliceTo(std.c.environ, null);

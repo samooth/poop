@@ -539,7 +539,6 @@ pub const Perf = struct {
         w: *std.Io.Writer,
         discarded: *?usize,
     ) !std.process.Child.Term {
-        _ = w;
         _ = discarded;
         var arena_allocator = std.heap.ArenaAllocator.init(perf.gpa);
         defer arena_allocator.deinit();
@@ -548,66 +547,62 @@ pub const Perf = struct {
         var attr = try posix_spawn.Attr.init();
         defer attr.deinit();
 
+        var actions = try posix_spawn.Actions.init();
+        defer actions.deinit();
+
         const flags: std.c.POSIX_SPAWN = .{
             .START_SUSPENDED = false,
+            .CLOEXEC_DEFAULT = true,
         };
         try attr.set(@bitCast(flags));
+
+        const rc = std.c.open("/dev/null", .{ .ACCMODE = .RDWR });
+        const dev_null_fd: std.posix.fd_t = switch (std.posix.errno(rc)) {
+            .SUCCESS => @intCast(rc),
+            else => @panic("TODO"),
+        };
+        defer _ = std.c.close(dev_null_fd);
+
+        var stderr_fds: [2]std.posix.fd_t = undefined;
+        switch (std.posix.errno(std.c.pipe(&stderr_fds))) {
+            .SUCCESS => {},
+            else => @panic("TODO"),
+        }
+        defer {
+            _ = std.c.close(stderr_fds[0]);
+            _ = std.c.close(stderr_fds[1]);
+        }
+
+        try actions.inherit(std.posix.STDIN_FILENO);
+        try actions.dup2(dev_null_fd, std.posix.STDOUT_FILENO);
+        try actions.dup2(stderr_fds[1], std.posix.STDERR_FILENO);
+        try actions.close(stderr_fds[0]);
+        try actions.close(stderr_fds[1]);
 
         const argv_buf = try arena.allocSentinel(?[*:0]u8, argv.len, null);
         for (argv, argv_buf) |arg, *out_arg| out_arg.* = (try arena.dupeZ(u8, arg)).ptr;
 
-        const pid = try posix_spawn.spawnp(argv[0], null, attr, argv_buf, std.c.environ);
+        const pid = try posix_spawn.spawnp(argv[0], actions, attr, argv_buf, std.c.environ);
         std.debug.print("pid={d}\n", .{pid});
 
-        defer _ = kpc_force_all_ctrs_set(0);
+        var buffer: [4096]u8 = undefined;
+        var plist: [1]std.posix.pollfd = .{
+            .{ .fd = stderr_fds[0], .events = std.posix.POLL.IN, .revents = undefined },
+        };
+        const events_len = try std.posix.poll(&plist, 1000);
+        if (events_len > 0 and
+            plist[0].revents & std.posix.POLL.IN == std.posix.POLL.IN)
+        {
+            const nread = try std.posix.read(stderr_fds[0], &buffer);
+            try w.writeAll(buffer[0..nread]);
+        }
 
-        try kpc_error(kpc_set_counting(perf.classes));
-        defer _ = kpc_set_counting(0);
+        try perf.setupCounters(io, pid);
+        defer cleanupCounters();
 
-        try kpc_error(kpc_set_thread_counting(perf.classes));
-        defer _ = kpc_set_thread_counting(0);
-
-        _ = try io.sleep(.fromMicroseconds(1000), .awake);
-
-        const actionid: u32 = 1;
-        const timerid: u32 = 1;
-        const sample_period = 1_000_000;
-        const tick = kperf_ns_to_ticks(sample_period);
-
-        try kpc_error(kperf_action_count_set(KPERF_ACTION_MAX));
-        try kpc_error(kperf_timer_count_set(KPERF_TIMER_MAX));
-        try kpc_error(kperf_action_samplers_set(actionid, KPERF_SAMPLER.PMC_THREAD));
-
-        const start = std.Io.Timestamp.now(io, .awake);
         var rusage: std.posix.rusage = undefined;
 
-        try kpc_error(kperf_action_filter_set_by_pid(actionid, pid));
-
-        try kpc_error(kperf_timer_period_set(actionid, tick));
-        try kpc_error(kperf_timer_action_set(actionid, timerid));
-        try kpc_error(kperf_timer_pet_set(timerid));
-
-        kperf_lightweight_pet_set(true);
-        defer kperf_lightweight_pet_set(false);
-
-        try kpc_error(kperf_sample_set(1));
-        defer _ = kperf_sample_set(0);
-
-        try kdebug_reset();
-        defer kdebug_reset() catch {};
-
-        const nbufs = 1_000_000;
-        try kdebug_trace_setbuf(nbufs);
-        try kdebug_reinit();
-
-        var kdr: kd_regtype = .empty;
-        kdr.type = KDBG.VALCHECK;
-        kdr.value1 = KDBG.eventid(DBG.PERF, PERF.KPC, PERF.KPC_DATA_THREAD);
-
-        try kdebug_setreg(&kdr);
-
-        try kdebug_trace_enable(true);
-        defer kdebug_trace_enable(false) catch {};
+        const start = std.Io.Timestamp.now(io, .awake);
 
         const res = try posix_spawn.wait4(pid, 0, &rusage);
         std.debug.print("res={any}\n", .{res});
@@ -622,6 +617,53 @@ pub const Perf = struct {
         }
         perf.measurements = measurements;
 
-        return std.process.Child.Term{ .exited = @intCast(res.status) };
+        return std.Io.Threaded.statusToTerm(@bitCast(res.status));
+    }
+
+    fn setupCounters(perf: *const Perf, io: std.Io, pid: std.posix.pid_t) !void {
+        try kpc_error(kpc_set_counting(perf.classes));
+        try kpc_error(kpc_set_thread_counting(perf.classes));
+
+        _ = try io.sleep(.fromMicroseconds(1000), .awake);
+
+        const actionid: u32 = 1;
+        const timerid: u32 = 1;
+        const sample_period = 1_000_000;
+        const tick = kperf_ns_to_ticks(sample_period);
+
+        try kpc_error(kperf_action_count_set(KPERF_ACTION_MAX));
+        try kpc_error(kperf_timer_count_set(KPERF_TIMER_MAX));
+        try kpc_error(kperf_action_samplers_set(actionid, KPERF_SAMPLER.PMC_THREAD));
+        try kpc_error(kperf_action_filter_set_by_pid(actionid, pid));
+        try kpc_error(kperf_timer_period_set(actionid, tick));
+        try kpc_error(kperf_timer_action_set(actionid, timerid));
+        try kpc_error(kperf_timer_pet_set(timerid));
+
+        kperf_lightweight_pet_set(true);
+
+        try kpc_error(kperf_sample_set(1));
+
+        try kdebug_reset();
+
+        const nbufs = 1_000_000;
+        try kdebug_trace_setbuf(nbufs);
+        try kdebug_reinit();
+
+        var kdr: kd_regtype = .empty;
+        kdr.type = KDBG.VALCHECK;
+        kdr.value1 = KDBG.eventid(DBG.PERF, PERF.KPC, PERF.KPC_DATA_THREAD);
+
+        try kdebug_setreg(&kdr);
+        try kdebug_trace_enable(true);
+    }
+
+    fn cleanupCounters() void {
+        _ = kpc_force_all_ctrs_set(0);
+        _ = kpc_set_counting(0);
+        _ = kpc_set_thread_counting(0);
+        kperf_lightweight_pet_set(false);
+        _ = kperf_sample_set(0);
+        kdebug_reset() catch {};
+        kdebug_trace_enable(false) catch {};
     }
 };

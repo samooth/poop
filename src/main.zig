@@ -203,6 +203,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             var w = std.Io.Writer.fixed(&stderr_buffer);
             var discarded: ?usize = null;
             const term = try perf.measure(io, command.argv, &w, &discarded);
+            std.debug.print("term={any}\n", .{term});
 
             switch (term) {
                 .exited => |code| {
