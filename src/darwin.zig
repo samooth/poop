@@ -5,6 +5,7 @@
 //! [ibireme/kpc_demo.c](https://gist.github.com/ibireme/173517c208c7dc333ba962c1f0d67d12)
 //! [tmcgilchrist/mperf](https://github.com/tmcgilchrist/mperf)
 const std = @import("std");
+const posix_spawn = @import("darwin/posix_spawn.zig");
 
 extern "kperfdata" fn kpep_db_create(name: ?[*:0]const u8, db: *?*kpep_db) c_int;
 extern "kperfdata" fn kpep_db_free(db: *kpep_db) void;
@@ -407,6 +408,7 @@ pub const Measurements = struct {
 };
 
 pub const Perf = struct {
+    gpa: std.mem.Allocator,
     db: *kpep_db,
     config: *kpep_config,
     events: [perf_event_names.len]PerfEvent,
@@ -470,6 +472,7 @@ pub const Perf = struct {
         std.debug.print("counter_map={any}, registers={any}\n", .{ counter_map[0..events.len], registers[0..reg_count] });
 
         return Perf{
+            .gpa = gpa,
             .db = db,
             .config = config,
             .events = events,
@@ -529,7 +532,33 @@ pub const Perf = struct {
         return event;
     }
 
-    pub fn measure(perf: *Perf, io: std.Io, argv: []const []const u8, w: *std.Io.Writer, discarded: *?usize) !std.process.Child.Term {
+    pub fn measure(
+        perf: *Perf,
+        io: std.Io,
+        argv: []const []const u8,
+        w: *std.Io.Writer,
+        discarded: *?usize,
+    ) !std.process.Child.Term {
+        _ = w;
+        _ = discarded;
+        var arena_allocator = std.heap.ArenaAllocator.init(perf.gpa);
+        defer arena_allocator.deinit();
+        const arena = arena_allocator.allocator();
+
+        var attr = try posix_spawn.Attr.init();
+        defer attr.deinit();
+
+        const flags: std.c.POSIX_SPAWN = .{
+            .START_SUSPENDED = false,
+        };
+        try attr.set(@bitCast(flags));
+
+        const argv_buf = try arena.allocSentinel(?[*:0]u8, argv.len, null);
+        for (argv, argv_buf) |arg, *out_arg| out_arg.* = (try arena.dupeZ(u8, arg)).ptr;
+
+        const pid = try posix_spawn.spawnp(argv[0], null, attr, argv_buf, std.c.environ);
+        std.debug.print("pid={d}\n", .{pid});
+
         defer _ = kpc_force_all_ctrs_set(0);
 
         try kpc_error(kpc_set_counting(perf.classes));
@@ -550,16 +579,9 @@ pub const Perf = struct {
         try kpc_error(kperf_action_samplers_set(actionid, KPERF_SAMPLER.PMC_THREAD));
 
         const start = std.Io.Timestamp.now(io, .awake);
+        var rusage: std.posix.rusage = undefined;
 
-        var child = try std.process.spawn(io, .{
-            .argv = argv,
-            .stdin = .inherit,
-            .stdout = .ignore,
-            .stderr = .pipe,
-            .request_resource_usage_statistics = true,
-        });
-
-        try kpc_error(kperf_action_filter_set_by_pid(actionid, child.id.?));
+        try kpc_error(kperf_action_filter_set_by_pid(actionid, pid));
 
         try kpc_error(kperf_timer_period_set(actionid, tick));
         try kpc_error(kperf_timer_action_set(actionid, timerid));
@@ -587,34 +609,19 @@ pub const Perf = struct {
         try kdebug_trace_enable(true);
         defer kdebug_trace_enable(false) catch {};
 
-        var buffer: [4096]u8 = undefined;
-        var child_stderr = child.stderr.?.readerStreaming(io, &buffer);
+        const res = try posix_spawn.wait4(pid, 0, &rusage);
+        std.debug.print("res={any}\n", .{res});
 
-        while (true) {
-            _ = child_stderr.interface.stream(w, .unlimited) catch |err| switch (err) {
-                error.ReadFailed => return child_stderr.err.?,
-                error.WriteFailed => {
-                    discarded.* = try child_stderr.interface.discardRemaining();
-                    break;
-                },
-                error.EndOfStream => break,
-            };
-        }
-
-        const term = child.wait(io) catch |err| {
-            std.debug.print("\nerror: Couldn't execute {s}: {t}\n", .{ argv[0], err });
-            std.process.exit(1);
-        };
         const duration = start.untilNow(io, .awake);
 
         var measurements: Measurements = .empty;
         measurements.duration = duration;
-        measurements.peak_rss = child.resource_usage_statistics.getMaxRss() orelse 0;
+        measurements.peak_rss = @intCast(rusage.maxrss);
         for (&measurements.measurements) |*measurement| {
             measurement.* = 0;
         }
         perf.measurements = measurements;
 
-        return term;
+        return std.process.Child.Term{ .exited = @intCast(res.status) };
     }
 };
