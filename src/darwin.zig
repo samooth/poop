@@ -163,9 +163,24 @@ const KDBG = struct {
     const CLASS_OFFSET = 24;
     const SUBCLASS_OFFSET = 16;
     const CODE_OFFSET = 2;
+    const CLASS_MASK = 0xff000000;
+    const SUBCLASS_MASK = 0xff0000;
+    const CODE_MASK = 0xfffc;
 
-    fn eventid(class: comptime_int, subclass: comptime_int, code: comptime_int) comptime_int {
-        return ((class & 0xff) << KDBG.CLASS_OFFSET) | ((subclass & 0xff) << KDBG.SUBCLASS_OFFSET) | ((code & 0x3fff) << KDBG.CODE_OFFSET);
+    fn eventid(cclass: comptime_int, csubclass: comptime_int, ccode: comptime_int) comptime_int {
+        return ((cclass & 0xff) << KDBG.CLASS_OFFSET) | ((csubclass & 0xff) << KDBG.SUBCLASS_OFFSET) | ((ccode & 0x3fff) << KDBG.CODE_OFFSET);
+    }
+
+    fn class(debugid: u32) u8 {
+        return @intCast((debugid & KDBG.CLASS_MASK) >> KDBG.CLASS_OFFSET);
+    }
+
+    fn subclass(debugid: u32) u8 {
+        return @intCast((debugid & KDBG.SUBCLASS_MASK) >> KDBG.SUBCLASS_OFFSET);
+    }
+
+    fn code(debugid: u32) u4 {
+        return @intCast((debugid & KDBG.CODE_MASK) >> KDBG.CODE_OFFSET);
     }
 };
 
@@ -199,16 +214,42 @@ fn kdebug_trace_setbuf(nbufs: usize) !void {
     try std.posix.sysctl(&name, null, null, null, 0);
 }
 
-fn kdebug_trace_read(buf: []u8) !usize {
+fn kdebug_trace_read(buf: []kd_buf) !usize {
     const name = [_]c_int{ CTL.KERN, KERN.KDEBUG, KERN_KD.READTR };
-    var size = buf.len;
-    try std.posix.sysctl(&name, buf.ptr, &size, null, 0);
+    var size = @sizeOf(kd_buf) * buf.len;
+    try std.posix.sysctl(&name, @ptrCast(buf.ptr), &size, null, 0);
     return size;
 }
 
 fn kdebug_trace_enable(enable: bool) !void {
     const name = [_]c_int{ CTL.KERN, KERN.KDEBUG, KERN_KD.ENABLE, @intFromBool(enable) };
     try std.posix.sysctl(&name, null, null, null, 0);
+}
+
+const kbufinfo_t = struct {
+    /// number of events that can fit in the buffers
+    nkdbufs: c_int,
+    /// set if trace is disabled
+    nolog: c_int,
+    /// kd_ctrl_page.flags
+    flags: c_uint,
+    /// number of threads in thread map
+    nkdthreads: c_int,
+    /// the owning pid
+    bufid: c_int,
+};
+
+fn kdebug_get_info(info: *kbufinfo_t) !void {
+    const name = [_]c_int{ CTL.KERN, KERN.KDEBUG, KERN_KD.GETBUF };
+    var size: usize = @sizeOf(kbufinfo_t);
+    try std.posix.sysctl(&name, info, &size, null, 0);
+}
+
+fn kdebug_wait(timeout_ms: usize) !bool {
+    const name = [_]c_int{ CTL.KERN, KERN.KDEBUG, KERN_KD.BUFWAIT };
+    var val: usize = timeout_ms;
+    try std.posix.sysctl(&name, null, &val, null, 0);
+    return val > 0;
 }
 
 fn kperf_lightweight_pet_set(enabled: bool) void {
@@ -236,6 +277,19 @@ const kd_regtype = extern struct {
         .value3 = 0,
         .value4 = 0,
     };
+};
+
+const kd_buf = extern struct {
+    timestamp: u64,
+    arg1: u64,
+    arg2: u64,
+    arg3: u64,
+    arg4: u64,
+    /// Thread ID
+    arg5: u64,
+    debugid: u32,
+    cpuid: u32,
+    _unused: u64,
 };
 
 const kpep_event = extern struct {
@@ -273,6 +327,8 @@ const kpep_db_internal = extern struct {
     config_counter_bits: u32,
     power_counter_bits: u32,
 };
+
+const sample_period_ns = 1_000_000;
 
 const KPC_CLASS = struct {
     const FIXED = 0;
@@ -601,29 +657,50 @@ pub const Perf = struct {
         try perf.setupCounters(io, pid, nbufs);
         defer cleanupCounters();
 
+        var kperf_samples: std.ArrayList(kd_buf) = try .initCapacity(arena, nbufs * 2);
+        const kperf_tmp_buffer = try arena.alloc(kd_buf, nbufs);
+
         var rusage: std.posix.rusage = undefined;
 
         const start = std.Io.Timestamp.now(io, .awake);
 
         var res: posix_spawn.WaitResult = undefined;
         while (true) {
-            const tres = posix_spawn.wait4(pid, posix_spawn.WNOHANG, &rusage) catch |err| {
+            _ = try io.sleep(.fromMicroseconds(sample_period_ns / 1000 * 2), .awake);
+
+            const tres = posix_spawn.wait4(pid, posix_spawn.WNOHANG, &rusage) catch |err| blk: {
+                std.debug.print("err={any}\n", .{err});
                 switch (err) {
-                    error.Interrupted => break,
+                    error.Interrupted => break :blk null,
                     else => return err,
                 }
             };
 
-            if (tres.pid == pid) {
-                res = tres;
-                break;
+            // std.debug.print("HMM {any}\n", .{try kdebug_wait(100)});
+            try kperf_samples.ensureUnusedCapacity(arena, nbufs);
+            const count = try kdebug_trace_read(kperf_tmp_buffer);
+            std.debug.print("read {d} raw samples\n", .{count});
+
+            for (kperf_tmp_buffer[0..count]) |raw| {
+                const debugid = raw.debugid;
+                const class = KDBG.class(debugid);
+                const subclass = KDBG.subclass(debugid);
+                const code = KDBG.code(debugid);
+                if (class != DBG.PERF and subclass != PERF.KPC and code != PERF.KPC_DATA_THREAD) continue;
+                kperf_samples.appendAssumeCapacity(raw);
+            }
+
+            if (tres) |tr| {
+                if (tr.pid == pid) {
+                    res = tr;
+                    break;
+                }
             }
         }
 
-        // const res = try posix_spawn.wait4(pid, 0, &rusage);
-        // std.debug.print("res={any}\n", .{res});
-
         const duration = start.untilNow(io, .awake);
+
+        std.debug.print("total filtered samples: {d}\n", .{kperf_samples.items.len});
 
         var measurements: Measurements = .empty;
         measurements.duration = duration;
@@ -644,8 +721,7 @@ pub const Perf = struct {
 
         const actionid: u32 = 1;
         const timerid: u32 = 1;
-        const sample_period = 1_000_000;
-        const tick = kperf_ns_to_ticks(sample_period);
+        const tick = kperf_ns_to_ticks(sample_period_ns);
 
         try kpc_error(kperf_action_count_set(KPERF_ACTION_MAX));
         try kpc_error(kperf_timer_count_set(KPERF_TIMER_MAX));
@@ -662,6 +738,7 @@ pub const Perf = struct {
         try kdebug_reset();
 
         try kdebug_trace_setbuf(buffer_size);
+
         try kdebug_reinit();
 
         var kdr: kd_regtype = .empty;
@@ -670,6 +747,10 @@ pub const Perf = struct {
 
         try kdebug_setreg(&kdr);
         try kdebug_trace_enable(true);
+
+        var info: kbufinfo_t = undefined;
+        try kdebug_get_info(&info);
+        std.debug.print("info={any}\n", .{info});
     }
 
     fn cleanupCounters() void {

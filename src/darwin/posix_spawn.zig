@@ -270,6 +270,7 @@ pub fn wait4(pid: pid_t, flags: u32, rusage: ?*std.posix.rusage) Error!WaitResul
     var status: c_int = undefined;
     while (true) {
         const rc = system.wait4(pid, &status, @intCast(flags), rusage);
+        std.debug.print("rc={d}\n", .{errno(rc)});
         switch (errno(rc)) {
             .SUCCESS => return WaitResult{
                 .pid = @intCast(rc),
