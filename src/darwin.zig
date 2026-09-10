@@ -597,15 +597,31 @@ pub const Perf = struct {
             try w.writeAll(buffer[0..nread]);
         }
 
-        try perf.setupCounters(io, pid);
+        const nbufs = 1_000_000;
+        try perf.setupCounters(io, pid, nbufs);
         defer cleanupCounters();
 
         var rusage: std.posix.rusage = undefined;
 
         const start = std.Io.Timestamp.now(io, .awake);
 
-        const res = try posix_spawn.wait4(pid, 0, &rusage);
-        std.debug.print("res={any}\n", .{res});
+        var res: posix_spawn.WaitResult = undefined;
+        while (true) {
+            const tres = posix_spawn.wait4(pid, posix_spawn.WNOHANG, &rusage) catch |err| {
+                switch (err) {
+                    error.Interrupted => break,
+                    else => return err,
+                }
+            };
+
+            if (tres.pid == pid) {
+                res = tres;
+                break;
+            }
+        }
+
+        // const res = try posix_spawn.wait4(pid, 0, &rusage);
+        // std.debug.print("res={any}\n", .{res});
 
         const duration = start.untilNow(io, .awake);
 
@@ -620,7 +636,7 @@ pub const Perf = struct {
         return std.Io.Threaded.statusToTerm(@bitCast(res.status));
     }
 
-    fn setupCounters(perf: *const Perf, io: std.Io, pid: std.posix.pid_t) !void {
+    fn setupCounters(perf: *const Perf, io: std.Io, pid: std.posix.pid_t, buffer_size: usize) !void {
         try kpc_error(kpc_set_counting(perf.classes));
         try kpc_error(kpc_set_thread_counting(perf.classes));
 
@@ -645,8 +661,7 @@ pub const Perf = struct {
 
         try kdebug_reset();
 
-        const nbufs = 1_000_000;
-        try kdebug_trace_setbuf(nbufs);
+        try kdebug_trace_setbuf(buffer_size);
         try kdebug_reinit();
 
         var kdr: kd_regtype = .empty;
