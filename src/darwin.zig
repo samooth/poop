@@ -607,7 +607,7 @@ pub const Perf = struct {
         defer actions.deinit();
 
         const flags: std.c.POSIX_SPAWN = .{
-            .START_SUSPENDED = false,
+            .START_SUSPENDED = true,
             .CLOEXEC_DEFAULT = true,
         };
         try attr.set(@bitCast(flags));
@@ -641,6 +641,21 @@ pub const Perf = struct {
         const pid = try posix_spawn.spawnp(argv[0], actions, attr, argv_buf, std.c.environ);
         std.debug.print("pid={d}\n", .{pid});
 
+        const nbufs = 1_000_000;
+        try perf.setupCounters(io, pid, nbufs);
+        defer cleanupCounters();
+
+        var kperf_samples: std.ArrayList(kd_buf) = try .initCapacity(arena, nbufs * 2);
+        const kperf_tmp_buffer = try arena.alloc(kd_buf, nbufs);
+
+        var rusage: std.posix.rusage = undefined;
+
+        const mach_task = try posix_spawn.machTaskForPid(pid);
+
+        const start = std.Io.Timestamp.now(io, .awake);
+
+        try mach_task.@"resume"();
+
         var buffer: [4096]u8 = undefined;
         var plist: [1]std.posix.pollfd = .{
             .{ .fd = stderr_fds[0], .events = std.posix.POLL.IN, .revents = undefined },
@@ -652,17 +667,6 @@ pub const Perf = struct {
             const nread = try std.posix.read(stderr_fds[0], &buffer);
             try w.writeAll(buffer[0..nread]);
         }
-
-        const nbufs = 1_000_000;
-        try perf.setupCounters(io, pid, nbufs);
-        defer cleanupCounters();
-
-        var kperf_samples: std.ArrayList(kd_buf) = try .initCapacity(arena, nbufs * 2);
-        const kperf_tmp_buffer = try arena.alloc(kd_buf, nbufs);
-
-        var rusage: std.posix.rusage = undefined;
-
-        const start = std.Io.Timestamp.now(io, .awake);
 
         var res: posix_spawn.WaitResult = undefined;
         while (true) {
