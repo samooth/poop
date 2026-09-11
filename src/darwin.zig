@@ -401,6 +401,7 @@ pub const Error = error{
     CountersNotForced,
     EventUnavailable,
     Errno,
+    Canceled,
     Unexpected,
 };
 
@@ -509,6 +510,7 @@ pub const Sample = struct {
 
 pub const Perf = struct {
     gpa: std.mem.Allocator,
+    io: std.Io,
     db: *kpep_db,
     config: *kpep_config,
     events: [perf_event_names.len]PerfEvent,
@@ -521,7 +523,7 @@ pub const Perf = struct {
     counter_count: u32,
     measurements: ?Measurements = null,
 
-    pub fn init(gpa: std.mem.Allocator) Error!Perf {
+    pub fn init(gpa: std.mem.Allocator, io: std.Io) Error!Perf {
         var force_attrs: c_int = 0;
         if (kpc_force_all_ctrs_get(&force_attrs) != 0) return error.RootPermissionRequired;
         std.debug.print("force_attrs = {d}\n", .{force_attrs});
@@ -571,8 +573,14 @@ pub const Perf = struct {
         std.debug.print("classes={d}, counter_count={d}, reg_count={d}\n", .{ classes, counter_count, reg_count });
         std.debug.print("counter_map={any}, registers={any}\n", .{ counter_map[0..events.len], registers[0..reg_count] });
 
+        try kpc_error(kpc_set_counting(classes));
+        try kpc_error(kpc_set_thread_counting(classes));
+
+        _ = try io.sleep(.fromMicroseconds(1000), .awake);
+
         return Perf{
             .gpa = gpa,
+            .io = io,
             .db = db,
             .config = config,
             .events = events,
@@ -585,6 +593,9 @@ pub const Perf = struct {
     }
 
     pub fn deinit(perf: *Perf) void {
+        kpc_error(kpc_force_all_ctrs_set(0)) catch {};
+        kpc_error(kpc_set_counting(0)) catch {};
+        kpc_error(kpc_set_thread_counting(0)) catch {};
         kpep_db_free(perf.db);
         kpep_config_free(perf.config);
     }
@@ -632,13 +643,7 @@ pub const Perf = struct {
         return event;
     }
 
-    pub fn measure(
-        perf: *Perf,
-        io: std.Io,
-        argv: []const []const u8,
-        w: *std.Io.Writer,
-        discarded: *?usize,
-    ) !std.process.Child.Term {
+    pub fn measure(perf: *Perf, argv: []const []const u8, w: *std.Io.Writer, discarded: *?usize) !std.process.Child.Term {
         _ = discarded;
         var arena_allocator = std.heap.ArenaAllocator.init(perf.gpa);
         defer arena_allocator.deinit();
@@ -686,8 +691,10 @@ pub const Perf = struct {
         std.debug.print("pid={d}\n", .{pid});
 
         const nbufs = 1_000_000;
-        try perf.setupCounters(io, pid, nbufs);
-        defer cleanupCounters();
+        try setupCounters(pid, nbufs);
+        defer cleanupCounters() catch |err| {
+            std.debug.print("cleanup failed with error: {s}\n", .{@errorName(err)});
+        };
 
         var kperf_samples: std.ArrayList(kd_buf) = try .initCapacity(arena, nbufs * 2);
         const kperf_tmp_buffer = try arena.alloc(kd_buf, nbufs);
@@ -696,7 +703,7 @@ pub const Perf = struct {
 
         const mach_task = try posix_spawn.machTaskForPid(pid);
 
-        const start = std.Io.Timestamp.now(io, .awake);
+        const start = std.Io.Timestamp.now(perf.io, .awake);
 
         try mach_task.@"resume"();
 
@@ -747,7 +754,7 @@ pub const Perf = struct {
             }
         }
 
-        const duration = start.untilNow(io, .awake);
+        const duration = start.untilNow(perf.io, .awake);
 
         std.debug.print("total filtered samples: {d}\n", .{kperf_samples.items.len});
 
@@ -857,12 +864,7 @@ pub const Perf = struct {
         return std.Io.Threaded.statusToTerm(@bitCast(res.status));
     }
 
-    fn setupCounters(perf: *const Perf, io: std.Io, pid: std.posix.pid_t, buffer_size: usize) !void {
-        try kpc_error(kpc_set_counting(perf.classes));
-        try kpc_error(kpc_set_thread_counting(perf.classes));
-
-        _ = try io.sleep(.fromMicroseconds(1000), .awake);
-
+    fn setupCounters(pid: std.posix.pid_t, buffer_size: usize) !void {
         const actionid: u32 = 1;
         const timerid: u32 = 1;
         const tick = kperf_ns_to_ticks(sample_period_ns);
@@ -897,13 +899,10 @@ pub const Perf = struct {
         std.debug.print("info={any}\n", .{info});
     }
 
-    fn cleanupCounters() void {
-        _ = kpc_force_all_ctrs_set(0);
-        _ = kpc_set_counting(0);
-        _ = kpc_set_thread_counting(0);
+    fn cleanupCounters() !void {
         kperf_lightweight_pet_set(false);
-        _ = kperf_sample_set(0);
-        kdebug_reset() catch {};
-        kdebug_trace_enable(false) catch {};
+        try kpc_error(kperf_sample_set(0));
+        try kdebug_reset();
+        try kdebug_trace_enable(false);
     }
 };

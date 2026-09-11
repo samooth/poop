@@ -72,6 +72,7 @@ pub const Sample = struct {
 };
 
 pub const Perf = struct {
+    io: std.Io,
     perf_fds: [perf_measurements.len]fd_t = @splat(-1),
     measurements: ?Measurements = null,
 
@@ -107,10 +108,10 @@ pub const Perf = struct {
         }
     }
 
-    pub fn measure(perf: *Perf, io: std.Io, argv: []const []const u8, w: *std.Io.Writer, discarded: *?usize) !std.process.Child.Term {
-        const start = std.Io.Timestamp.now(io, .awake);
+    pub fn measure(perf: *Perf, argv: []const []const u8, w: *std.Io.Writer, discarded: *?usize) !std.process.Child.Term {
+        const start = std.Io.Timestamp.now(perf.io, .awake);
 
-        var child = try std.process.spawn(io, .{
+        var child = try std.process.spawn(perf.io, .{
             .argv = argv,
             .stdin = .inherit,
             .stdout = .ignore,
@@ -122,7 +123,7 @@ pub const Perf = struct {
         _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.RESET, PERF.IOC_FLAG_GROUP);
 
         var buffer: [4096]u8 = undefined;
-        var child_stderr = child.stderr.?.readerStreaming(io, &buffer);
+        var child_stderr = child.stderr.?.readerStreaming(perf.io, &buffer);
 
         while (true) {
             _ = child_stderr.interface.stream(w, .unlimited) catch |err| switch (err) {
@@ -135,11 +136,11 @@ pub const Perf = struct {
             };
         }
 
-        const term = child.wait(io) catch |err| {
+        const term = child.wait(perf.io) catch |err| {
             std.debug.print("\nerror: Couldn't execute {s}: {t}\n", .{ argv[0], err });
             std.process.exit(1);
         };
-        const duration = start.untilNow(io, .awake);
+        const duration = start.untilNow(perf.io, .awake);
 
         _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.DISABLE, PERF.IOC_FLAG_GROUP);
 

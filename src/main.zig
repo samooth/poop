@@ -164,7 +164,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         },
     };
 
-    var perf: Perf = try .init(gpa);
+    var perf: Perf = try .init(gpa, io);
     defer perf.deinit();
 
     var samples_buf: [MAX_SAMPLES]Sample = undefined;
@@ -192,7 +192,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             var stderr_buffer: [4096]u8 = undefined;
             var w = std.Io.Writer.fixed(&stderr_buffer);
             var discarded: ?usize = null;
-            const term = try perf.measure(io, command.argv, &w, &discarded);
+            const term = try perf.measure(command.argv, &w, &discarded);
             std.debug.print("term={any}\n", .{term});
 
             switch (term) {
