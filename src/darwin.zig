@@ -166,6 +166,7 @@ const KDBG = struct {
     const CLASS_MASK = 0xff000000;
     const SUBCLASS_MASK = 0xff0000;
     const CODE_MASK = 0xfffc;
+    const FUNC_MASK = 0x3;
 
     fn eventid(cclass: comptime_int, csubclass: comptime_int, ccode: comptime_int) comptime_int {
         return ((cclass & 0xff) << KDBG.CLASS_OFFSET) | ((csubclass & 0xff) << KDBG.SUBCLASS_OFFSET) | ((ccode & 0x3fff) << KDBG.CODE_OFFSET);
@@ -182,6 +183,12 @@ const KDBG = struct {
     fn code(debugid: u32) u4 {
         return @intCast((debugid & KDBG.CODE_MASK) >> KDBG.CODE_OFFSET);
     }
+};
+
+const DBG_FUNC = struct {
+    const START = 1;
+    const END = 2;
+    const NONE = 0;
 };
 
 const DBG = struct {
@@ -440,10 +447,10 @@ const PerfEventName = struct {
 const perf_event_names = [_]PerfEventName{
     .{ .name = "cycles", .aliases = .{ "FIXED_CYCLES", null } },
     .{ .name = "instructions", .aliases = .{ "FIXED_INSTRUCTIONS", null } },
-    .{ .name = "branches", .aliases = .{ "INST_BRANCH", null } },
-    .{ .name = "branch-misses", .aliases = .{ "BRANCH_MISPRED_NONSPEC", "BRANCH_MISPREDICT" } },
-    .{ .name = "l1d-cache-misses-loads", .aliases = .{ "L1D_CACHE_MISS_LD", "L1D_CACHE_MISS_LD_NONSPEC" } },
-    .{ .name = "l1d-cache-misses-stores", .aliases = .{ "L1D_CACHE_MISS_ST", "L1D_CACHE_MISS_ST_NONSPEC" } },
+    // .{ .name = "branches", .aliases = .{ "INST_BRANCH", null } },
+    // .{ .name = "branch-misses", .aliases = .{ "BRANCH_MISPRED_NONSPEC", "BRANCH_MISPREDICT" } },
+    // .{ .name = "l1d-cache-misses-loads", .aliases = .{ "L1D_CACHE_MISS_LD", "L1D_CACHE_MISS_LD_NONSPEC" } },
+    // .{ .name = "l1d-cache-misses-stores", .aliases = .{ "L1D_CACHE_MISS_ST", "L1D_CACHE_MISS_ST_NONSPEC" } },
 };
 
 const PerfEvent = struct {
@@ -670,7 +677,7 @@ pub const Perf = struct {
 
         var res: posix_spawn.WaitResult = undefined;
         while (true) {
-            _ = try io.sleep(.fromMicroseconds(sample_period_ns / 1000 * 2), .awake);
+            // _ = try io.sleep(.fromMicroseconds(sample_period_ns / 1000 * 2), .awake);
 
             const tres = posix_spawn.wait4(pid, posix_spawn.WNOHANG, &rusage) catch |err| blk: {
                 std.debug.print("err={any}\n", .{err});
@@ -679,6 +686,7 @@ pub const Perf = struct {
                     else => return err,
                 }
             };
+            std.debug.print("tres={any}\n", .{tres});
 
             // std.debug.print("HMM {any}\n", .{try kdebug_wait(100)});
             try kperf_samples.ensureUnusedCapacity(arena, nbufs);
@@ -709,6 +717,66 @@ pub const Perf = struct {
         var measurements: Measurements = .empty;
         measurements.duration = duration;
         measurements.peak_rss = @intCast(rusage.maxrss);
+
+        var raw_idx: usize = 0;
+        while (raw_idx < kperf_samples.items.len) : (raw_idx += 1) {
+            const raw = kperf_samples.items[raw_idx];
+
+            const func = raw.debugid & KDBG.FUNC_MASK;
+            if (func != DBG_FUNC.START) continue;
+
+            const thread_id = raw.arg5;
+            if (thread_id == 0) continue;
+
+            var counters: [KPC_MAX_COUNTERS]u64 = undefined;
+            @memset(&counters, 0);
+
+            var count: usize = 0;
+            counters[count] = raw.arg1;
+            count += 1;
+            counters[count] = raw.arg2;
+            count += 1;
+            counters[count] = raw.arg3;
+            count += 1;
+            counters[count] = raw.arg4;
+            count += 1;
+
+            if (count < perf.counter_count) {
+                while (raw_idx + 1 < kperf_samples.items.len and
+                    count < perf.counter_count) : (raw_idx += 1)
+                {
+                    const raw2 = kperf_samples.items[raw_idx + 1];
+
+                    const func2 = raw2.debugid & KDBG.FUNC_MASK;
+                    if (func2 != DBG_FUNC.START) break;
+
+                    const thread_id2 = raw2.arg5;
+                    if (thread_id != thread_id2) break;
+
+                    if (count < perf.counter_count) {
+                        counters[count] = raw2.arg1;
+                        count += 1;
+                    }
+                    if (count < perf.counter_count) {
+                        counters[count] = raw2.arg2;
+                        count += 1;
+                    }
+                    if (count < perf.counter_count) {
+                        counters[count] = raw2.arg3;
+                        count += 1;
+                    }
+                    if (count < perf.counter_count) {
+                        counters[count] = raw2.arg4;
+                        count += 1;
+                    }
+                }
+            }
+
+            if (count < perf.counter_count) continue; // incomplete sample
+
+            std.debug.print("tid={}, counters={any}\n", .{ thread_id, counters });
+        }
+
         for (&measurements.measurements) |*measurement| {
             measurement.* = 0;
         }

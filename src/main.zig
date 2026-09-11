@@ -260,8 +260,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
                     .cpu_cycles = measurements.measurements[0],
                     .instructions = measurements.measurements[1],
                     .cache_references = 0,
-                    .cache_misses = measurements.measurements[4],
-                    .branch_misses = measurements.measurements[3],
+                    .cache_misses = 0,
+                    .branch_misses = 0,
+                    // .cache_misses = measurements.measurements[4],
+                    // .branch_misses = measurements.measurements[3],
                 },
                 else => @compileError("unsupported OS"),
             };
