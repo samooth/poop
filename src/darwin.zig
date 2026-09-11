@@ -470,6 +470,11 @@ pub const Measurements = struct {
     };
 };
 
+const ThreadCounters = struct {
+    timestamp: u64,
+    counters: [KPC_MAX_COUNTERS]u64,
+};
+
 pub const Perf = struct {
     gpa: std.mem.Allocator,
     db: *kpep_db,
@@ -718,6 +723,9 @@ pub const Perf = struct {
         measurements.duration = duration;
         measurements.peak_rss = @intCast(rusage.maxrss);
 
+        var counters: [KPC_MAX_COUNTERS]u64 = undefined;
+        var counters_per_thread: std.AutoHashMap(u64, struct { ?ThreadCounters, ?ThreadCounters }) = .init(arena);
+
         var raw_idx: usize = 0;
         while (raw_idx < kperf_samples.items.len) : (raw_idx += 1) {
             const raw = kperf_samples.items[raw_idx];
@@ -728,7 +736,6 @@ pub const Perf = struct {
             const thread_id = raw.arg5;
             if (thread_id == 0) continue;
 
-            var counters: [KPC_MAX_COUNTERS]u64 = undefined;
             @memset(&counters, 0);
 
             var count: usize = 0;
@@ -775,10 +782,43 @@ pub const Perf = struct {
             if (count < perf.counter_count) continue; // incomplete sample
 
             std.debug.print("tid={}, counters={any}\n", .{ thread_id, counters });
+
+            const gop = try counters_per_thread.getOrPut(thread_id);
+            if (!gop.found_existing) {
+                gop.value_ptr.* = .{ null, null };
+            }
+            const data = gop.value_ptr;
+            if (data.@"0" == null) {
+                const first = &data.@"0";
+                first.* = .{ .timestamp = raw.timestamp, .counters = undefined };
+                @memcpy(&first.*.?.counters, &counters);
+            } else {
+                const last = &data.@"1";
+                last.* = .{ .timestamp = raw.timestamp, .counters = undefined };
+                @memcpy(&last.*.?.counters, &counters);
+            }
         }
 
-        for (&measurements.measurements) |*measurement| {
-            measurement.* = 0;
+        var total_counters: [KPC_MAX_COUNTERS]u64 = undefined;
+        @memset(&total_counters, 0);
+
+        var it = counters_per_thread.valueIterator();
+        while (it.next()) |data| {
+            const first = data.@"0" orelse continue;
+            const last = data.@"1" orelse continue;
+            if (first.timestamp == last.timestamp) continue;
+
+            for (
+                total_counters[0..perf.counter_count],
+                first.counters[0..perf.counter_count],
+                last.counters[0..perf.counter_count],
+            ) |*total, fc, lc| {
+                total.* += lc - fc;
+            }
+        }
+
+        for (total_counters[0..perf.counter_count], &measurements.measurements) |count, *measurement| {
+            measurement.* = count;
         }
         perf.measurements = measurements;
 
