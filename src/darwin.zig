@@ -448,8 +448,8 @@ const perf_event_names = [_]PerfEventName{
     .{ .name = "cycles", .aliases = .{ "FIXED_CYCLES", null } },
     .{ .name = "instructions", .aliases = .{ "FIXED_INSTRUCTIONS", null } },
     // .{ .name = "branches", .aliases = .{ "INST_BRANCH", null } },
-    // .{ .name = "branch-misses", .aliases = .{ "BRANCH_MISPRED_NONSPEC", "BRANCH_MISPREDICT" } },
-    // .{ .name = "l1d-cache-misses-loads", .aliases = .{ "L1D_CACHE_MISS_LD", "L1D_CACHE_MISS_LD_NONSPEC" } },
+    .{ .name = "branch-misses", .aliases = .{ "BRANCH_MISPRED_NONSPEC", "BRANCH_MISPREDICT" } },
+    .{ .name = "l1d-cache-misses-loads", .aliases = .{ "L1D_CACHE_MISS_LD", "L1D_CACHE_MISS_LD_NONSPEC" } },
     // .{ .name = "l1d-cache-misses-stores", .aliases = .{ "L1D_CACHE_MISS_ST", "L1D_CACHE_MISS_ST_NONSPEC" } },
 };
 
@@ -725,6 +725,7 @@ pub const Perf = struct {
 
         var counters: [KPC_MAX_COUNTERS]u64 = undefined;
         var counters_per_thread: std.AutoHashMap(u64, struct { ?ThreadCounters, ?ThreadCounters }) = .init(arena);
+        const exp_count = perf.counter_count;
 
         var raw_idx: usize = 0;
         while (raw_idx < kperf_samples.items.len) : (raw_idx += 1) {
@@ -748,40 +749,38 @@ pub const Perf = struct {
             counters[count] = raw.arg4;
             count += 1;
 
-            if (count < perf.counter_count) {
-                while (raw_idx + 1 < kperf_samples.items.len and
-                    count < perf.counter_count) : (raw_idx += 1)
-                {
+            if (count < exp_count) {
+                while (raw_idx + 1 < kperf_samples.items.len and count < exp_count) : (raw_idx += 1) {
                     const raw2 = kperf_samples.items[raw_idx + 1];
 
                     const func2 = raw2.debugid & KDBG.FUNC_MASK;
-                    if (func2 != DBG_FUNC.START) break;
+                    if (func2 == DBG_FUNC.START) break;
 
                     const thread_id2 = raw2.arg5;
                     if (thread_id != thread_id2) break;
 
-                    if (count < perf.counter_count) {
+                    if (count < exp_count) {
                         counters[count] = raw2.arg1;
                         count += 1;
                     }
-                    if (count < perf.counter_count) {
+                    if (count < exp_count) {
                         counters[count] = raw2.arg2;
                         count += 1;
                     }
-                    if (count < perf.counter_count) {
+                    if (count < exp_count) {
                         counters[count] = raw2.arg3;
                         count += 1;
                     }
-                    if (count < perf.counter_count) {
+                    if (count < exp_count) {
                         counters[count] = raw2.arg4;
                         count += 1;
                     }
                 }
             }
 
-            if (count < perf.counter_count) continue; // incomplete sample
+            if (count < exp_count) continue; // incomplete sample
 
-            std.debug.print("tid={}, counters={any}\n", .{ thread_id, counters });
+            std.debug.print("count={d}, tid={d}, counters={any}\n", .{ count, thread_id, counters });
 
             const gop = try counters_per_thread.getOrPut(thread_id);
             if (!gop.found_existing) {
@@ -817,7 +816,8 @@ pub const Perf = struct {
             }
         }
 
-        for (total_counters[0..perf.counter_count], &measurements.measurements) |count, *measurement| {
+        for (&measurements.measurements, 0..) |*measurement, idx| {
+            const count = total_counters[perf.counter_map[idx]];
             measurement.* = count;
         }
         perf.measurements = measurements;
