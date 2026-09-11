@@ -29,40 +29,30 @@ const Perf = switch (native_os) {
 const Command = struct {
     raw_cmd: []const u8,
     argv: []const []const u8,
-    measurements: Measurements,
+    measurements: Measurements(Sample),
     sample_count: usize,
 
-    const Measurements = struct {
-        wall_time: Measurement,
-        peak_rss: Measurement,
-        cpu_cycles: Measurement,
-        instructions: Measurement,
-        cache_references: Measurement,
-        cache_misses: Measurement,
-        branch_misses: Measurement,
-    };
+    fn Measurements(T: type) type {
+        const ti = @typeInfo(T).@"struct";
+        var field_names: [ti.fields.len][]const u8 = undefined;
+        const field_types: [ti.fields.len]type = [_]type{Measurement} ** ti.fields.len;
+        inline for (ti.fields, 0..) |field, idx| {
+            field_names[idx] = field.name;
+        }
+        return @Struct(
+            .auto,
+            null,
+            &field_names,
+            &field_types,
+            &@splat(.{}),
+        );
+    }
 };
 
-const Sample = struct {
-    wall_time: u64,
-    cpu_cycles: u64,
-    instructions: u64,
-    cache_references: u64,
-    cache_misses: u64,
-    branch_misses: u64,
-    peak_rss: u64,
-
-    pub fn lessThanContext(comptime field: []const u8) type {
-        return struct {
-            fn lessThan(
-                _: void,
-                lhs: Sample,
-                rhs: Sample,
-            ) bool {
-                return @field(lhs, field) < @field(rhs, field);
-            }
-        };
-    }
+const Sample = switch (native_os) {
+    .linux => @import("linux.zig").Sample,
+    .macos => @import("darwin.zig").Sample,
+    else => @compileError("unsupported OS"),
 };
 
 const ColorMode = enum {
@@ -243,28 +233,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 },
             }
 
-            const measurements = perf.measurements.?;
-            samples_buf[sample_index] = switch (builtin.os.tag) {
-                .linux => .{
-                    .wall_time = @intCast(measurements.duration.toNanoseconds()),
-                    .peak_rss = measurements.peak_rss,
-                    .cpu_cycles = measurements.measurements[0],
-                    .instructions = measurements.measurements[1],
-                    .cache_references = measurements.measurements[2],
-                    .cache_misses = measurements.measurements[3],
-                    .branch_misses = measurements.measurements[4],
-                },
-                .macos => .{
-                    .wall_time = @intCast(measurements.duration.toNanoseconds()),
-                    .peak_rss = measurements.peak_rss,
-                    .cpu_cycles = measurements.measurements[0],
-                    .instructions = measurements.measurements[1],
-                    .cache_references = 0,
-                    .cache_misses = measurements.measurements[3],
-                    .branch_misses = measurements.measurements[2],
-                },
-                else => @compileError("unsupported OS"),
-            };
+            samples_buf[sample_index] = perf.measurements.?.toSample();
 
             if (terminal.mode != .no_color) {
                 bar.estimate = est_total: {
@@ -286,15 +255,16 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
         const all_samples = samples_buf[0..sample_index];
 
-        command.measurements = .{
-            .wall_time = Measurement.compute(all_samples, "wall_time", .nanoseconds),
-            .peak_rss = Measurement.compute(all_samples, "peak_rss", .bytes),
-            .cpu_cycles = Measurement.compute(all_samples, "cpu_cycles", .count),
-            .instructions = Measurement.compute(all_samples, "instructions", .count),
-            .cache_references = Measurement.compute(all_samples, "cache_references", .count),
-            .cache_misses = Measurement.compute(all_samples, "cache_misses", .count),
-            .branch_misses = Measurement.compute(all_samples, "branch_misses", .count),
-        };
+        const ti = @typeInfo(Sample).@"struct";
+        inline for (ti.fields) |field| {
+            const unit = if (comptime std.mem.eql(u8, field.name, "wall_time"))
+                .nanoseconds
+            else if (comptime std.mem.eql(u8, field.name, "peak_rss"))
+                .bytes
+            else
+                .count;
+            @field(command.measurements, field.name) = Measurement.compute(all_samples, field.name, unit);
+        }
         command.sample_count = all_samples.len;
 
         {
@@ -345,7 +315,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
             try stdout_w.writeAll("\n");
 
-            inline for (@typeInfo(Command.Measurements).@"struct".fields) |field| {
+            inline for (@typeInfo(Command.Measurements(Sample)).@"struct".fields) |field| {
                 const measurement = @field(command.measurements, field.name);
                 const first_measurement = if (command_n == 1)
                     null

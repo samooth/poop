@@ -35,6 +35,40 @@ pub const Measurements = struct {
         .peak_rss = 0,
         .measurements = undefined,
     };
+
+    pub fn toSample(self: Measurements) Sample {
+        return .{
+            .wall_time = @intCast(self.duration.toNanoseconds()),
+            .peak_rss = self.peak_rss,
+            .cpu_cycles = self.measurements[0],
+            .instructions = self.measurements[1],
+            .cache_references = self.measurements[2],
+            .cache_misses = self.measurements[3],
+            .branch_misses = self.measurements[4],
+        };
+    }
+};
+
+pub const Sample = struct {
+    wall_time: u64,
+    cpu_cycles: u64,
+    instructions: u64,
+    cache_references: u64,
+    cache_misses: u64,
+    branch_misses: u64,
+    peak_rss: u64,
+
+    pub fn lessThanContext(comptime field: []const u8) type {
+        return struct {
+            pub fn lessThan(
+                _: void,
+                lhs: Sample,
+                rhs: Sample,
+            ) bool {
+                return @field(lhs, field) < @field(rhs, field);
+            }
+        };
+    }
 };
 
 pub const Perf = struct {
