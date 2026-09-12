@@ -164,7 +164,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         },
     };
 
-    var perf: Perf = try .init(gpa, io);
+    var perf: Perf = try .init(gpa, io, environ_map);
     defer perf.deinit();
 
     var samples_buf: [MAX_SAMPLES]Sample = undefined;

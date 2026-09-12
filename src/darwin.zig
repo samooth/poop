@@ -508,10 +508,16 @@ pub const Sample = struct {
     }
 };
 
+const UserInfo = struct {
+    uid: std.c.uid_t,
+    gid: std.c.gid_t,
+};
+
 pub const Perf = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     db: *kpep_db,
+    user_info: ?UserInfo = null,
     config: *kpep_config,
     events: [perf_event_names.len]PerfEvent,
     classes: u32,
@@ -523,7 +529,20 @@ pub const Perf = struct {
     counter_count: u32,
     measurements: ?Measurements = null,
 
-    pub fn init(gpa: std.mem.Allocator, io: std.Io) Error!Perf {
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, environ_map: std.process.Environ.Map) Error!Perf {
+        // It is incredibly frustrating that we need to run this program as root in order to get access to
+        // CPU performance counters. On Linux, everything is just so much saner...
+        // Anyhow, this is problematic for any command we want to profile that writes to disk as then the created
+        // artifact will use (uid,gid)=(0,0) of root. But there is a hack we can employ. It is not super pretty,
+        // however, all we gotta do is set e[ug]id to the user's real values (the user who is invoking the profiler
+        // with sudo). This will be best-effort in the sense that we will try to infer this from `SUDO_USER`.
+        const user_info: ?UserInfo = if (environ_map.get("SUDO_USER")) |name| blk: {
+            const name_c = try gpa.dupeZ(u8, name);
+            defer gpa.free(name_c);
+            const passwd = std.c.getpwnam(name_c) orelse break :blk null;
+            break :blk .{ .uid = passwd.uid, .gid = passwd.gid };
+        } else null;
+
         var force_attrs: c_int = 0;
         if (kpc_force_all_ctrs_get(&force_attrs) != 0) return error.RootPermissionRequired;
         std.debug.print("force_attrs = {d}\n", .{force_attrs});
@@ -582,6 +601,7 @@ pub const Perf = struct {
             .gpa = gpa,
             .io = io,
             .db = db,
+            .user_info = user_info,
             .config = config,
             .events = events,
             .classes = classes,
@@ -655,11 +675,20 @@ pub const Perf = struct {
         var actions = try posix_spawn.Actions.init();
         defer actions.deinit();
 
+        // For some reason, we need to start with gid and then follow up with uid as otherwise
+        // setting gid has no effect. Perhaps a bug in the XNU kernel and/or libSystem?
+        if (perf.user_info) |user_info| {
+            _ = std.c.setegid(user_info.gid);
+            _ = std.c.seteuid(user_info.uid);
+            std.debug.print("PARENT (uid,gid,euid,egid) = ({},{},{},{})\n", .{ std.c.getuid(), std.c.getgid(), std.c.geteuid(), std.c.getegid() });
+        }
+
         const flags: std.c.POSIX_SPAWN = .{
             .START_SUSPENDED = true,
             .CLOEXEC_DEFAULT = true,
+            .RESETIDS = false, // must be set to false so that our e[ug]id hack works
         };
-        try attr.set(@bitCast(flags));
+        try attr.set(flags);
 
         const rc = std.c.open("/dev/null", .{ .ACCMODE = .RDWR });
         const dev_null_fd: std.posix.fd_t = switch (std.posix.errno(rc)) {
@@ -689,6 +718,11 @@ pub const Perf = struct {
 
         const pid = try posix_spawn.spawnp(argv[0], actions, attr, argv_buf, std.c.environ);
         std.debug.print("pid={d}\n", .{pid});
+
+        if (perf.user_info != null) {
+            _ = std.c.setegid(0);
+            _ = std.c.seteuid(0);
+        }
 
         const nbufs = 1_000_000;
         try setupCounters(pid, nbufs);
