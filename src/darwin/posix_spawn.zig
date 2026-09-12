@@ -253,7 +253,6 @@ pub fn spawnp(file: []const u8, actions: ?Actions, attr: ?Attr, argv: ?[*:null]?
             @memcpy(path_buf[next_path.len + 1 .. next_path.len + file.len + 1], file);
             if (std.c.access(&path_buf, 0) == 0) break;
         } else break :blk;
-        std.debug.print("path_buf={s}\n", .{path_buf});
 
         return spawnZ(&path_buf, actions, attr, argv, envp);
     }
@@ -270,7 +269,6 @@ pub fn wait4(pid: pid_t, flags: u32, rusage: ?*std.posix.rusage) Error!WaitResul
     var status: c_int = undefined;
     while (true) {
         const rc = system.wait4(pid, &status, @intCast(flags), rusage);
-        std.debug.print("rc={d}\n", .{errno(rc)});
         switch (errno(rc)) {
             .SUCCESS => return WaitResult{
                 .pid = @intCast(rc),

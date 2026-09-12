@@ -568,14 +568,12 @@ pub const Perf = struct {
 
         var force_attrs: c_int = 0;
         if (kpc_force_all_ctrs_get(&force_attrs) != 0) return error.RootPermissionRequired;
-        std.debug.print("force_attrs = {d}\n", .{force_attrs});
 
         var db_ptr: ?*kpep_db = null;
         try kpep_error(kpep_db_create(null, &db_ptr));
         const db = db_ptr.?;
 
-        std.debug.print("{?}\n", .{db});
-        try listAvailableEvents(db, gpa);
+        // try listAvailableEvents(db, gpa);
 
         var config_ptr: ?*kpep_config = null;
         try kpep_error(kpep_config_create(db, &config_ptr));
@@ -585,14 +583,7 @@ pub const Perf = struct {
 
         var events: [perf_event_names.len]PerfEvent = undefined;
         for (perf_event_names, &events) |event_name, *out| {
-            const event = try addEvent(db, config, event_name);
-            std.debug.print("successfully added event '{s}': {s} {s}\n\t{any}\n", .{
-                event.name,
-                if (event.ev.description) |desc| desc else "",
-                if (event.ev.alias) |alias| alias else "",
-                event.ev.*,
-            });
-            out.* = event;
+            out.* = try addEvent(db, config, event_name);
         }
 
         var classes: u32 = 0;
@@ -612,8 +603,6 @@ pub const Perf = struct {
         }
 
         const counter_count = kpc_get_counter_count(classes);
-        std.debug.print("classes={d}, counter_count={d}, reg_count={d}\n", .{ classes, counter_count, reg_count });
-        std.debug.print("counter_map={any}, registers={any}\n", .{ counter_map[0..events.len], registers[0..reg_count] });
 
         try kpc_error(kpc_set_counting(classes));
         try kpc_error(kpc_set_thread_counting(classes));
@@ -703,7 +692,6 @@ pub const Perf = struct {
         if (perf.user_info) |user_info| {
             _ = std.c.setegid(user_info.gid);
             _ = std.c.seteuid(user_info.uid);
-            std.debug.print("PARENT (uid,gid,euid,egid) = ({},{},{},{})\n", .{ std.c.getuid(), std.c.getgid(), std.c.geteuid(), std.c.getegid() });
         }
 
         const flags: std.c.POSIX_SPAWN = .{
@@ -740,7 +728,6 @@ pub const Perf = struct {
         for (argv, argv_buf) |arg, *out_arg| out_arg.* = (try arena.dupeZ(u8, arg)).ptr;
 
         const pid = try posix_spawn.spawnp(argv[0], actions, attr, argv_buf, std.c.environ);
-        std.debug.print("pid={d}\n", .{pid});
 
         if (perf.user_info != null) {
             _ = std.c.setegid(0);
@@ -781,18 +768,14 @@ pub const Perf = struct {
             // _ = try io.sleep(.fromMicroseconds(sample_period_ns / 1000 * 2), .awake);
 
             const tres = posix_spawn.wait4(pid, posix_spawn.WNOHANG, &rusage) catch |err| blk: {
-                std.debug.print("err={any}\n", .{err});
                 switch (err) {
                     error.Interrupted => break :blk null,
                     else => return err,
                 }
             };
-            std.debug.print("tres={any}\n", .{tres});
 
-            // std.debug.print("HMM {any}\n", .{try kdebug_wait(100)});
             try kperf_samples.ensureUnusedCapacity(arena, nbufs);
             const count = try kdebug_trace_read(kperf_tmp_buffer);
-            std.debug.print("read {d} raw samples\n", .{count});
 
             for (kperf_tmp_buffer[0..count]) |raw| {
                 const debugid = raw.debugid;
@@ -812,8 +795,6 @@ pub const Perf = struct {
         }
 
         const duration = start.untilNow(perf.io, .awake);
-
-        std.debug.print("total filtered samples: {d}\n", .{kperf_samples.items.len});
 
         var measurements: Measurements = .empty;
         measurements.duration = duration;
@@ -875,8 +856,6 @@ pub const Perf = struct {
             }
 
             if (count < exp_count) continue; // incomplete sample
-
-            std.debug.print("count={d}, tid={d}, counters={any}\n", .{ count, thread_id, counters });
 
             const gop = try counters_per_thread.getOrPut(thread_id);
             if (!gop.found_existing) {
@@ -950,10 +929,6 @@ pub const Perf = struct {
 
         try kdebug_setreg(&kdr);
         try kdebug_trace_enable(true);
-
-        var info: kbufinfo_t = undefined;
-        try kdebug_get_info(&info);
-        std.debug.print("info={any}\n", .{info});
     }
 
     fn cleanupCounters() !void {
