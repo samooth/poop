@@ -53,17 +53,17 @@ pub const Attr = struct {
         }
     }
 
-    pub fn get(self: Attr) Error!u16 {
-        var flags: c_short = undefined;
+    pub fn get(self: Attr) Error!system.POSIX_SPAWN {
+        var flags: system.POSIX_SPAWN = undefined;
         switch (errno(system.posix_spawnattr_getflags(&self.attr, &flags))) {
-            .SUCCESS => return @bitCast(flags),
+            .SUCCESS => return flags,
             .INVAL => unreachable,
             else => |err| return unexpectedErrno(err),
         }
     }
 
-    pub fn set(self: *Attr, flags: u16) Error!void {
-        switch (errno(system.posix_spawnattr_setflags(&self.attr, @bitCast(flags)))) {
+    pub fn set(self: *Attr, flags: system.POSIX_SPAWN) Error!void {
+        switch (errno(system.posix_spawnattr_setflags(&self.attr, flags))) {
             .SUCCESS => return,
             .INVAL => unreachable,
             else => |err| return unexpectedErrno(err),
