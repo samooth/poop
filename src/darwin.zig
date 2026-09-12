@@ -530,6 +530,29 @@ pub const Perf = struct {
     measurements: ?Measurements = null,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, environ_map: std.process.Environ.Map) Error!Perf {
+        // Once we set the performance counters, we need to unset them even when encountering a SIGINT, etc.
+        // If we don't do that, the next time we run the program, the kernel will refuse to re-init
+        // the counters until we clear them.
+        // Register custom signal handlers that will reset the counters.
+        const S = struct {
+            fn handler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_ptr: ?*anyopaque) callconv(.c) void {
+                _ = sig;
+                _ = info;
+                _ = ctx_ptr;
+                cleanupCounters() catch {};
+                std.c._exit(1);
+            }
+        };
+        var sa: std.posix.Sigaction = .{
+            .handler = .{ .sigaction = &S.handler },
+            .mask = std.posix.sigemptyset(),
+            .flags = std.posix.SA.SIGINFO,
+        };
+        std.posix.sigaction(std.posix.SIG.ABRT, &sa, null);
+        std.posix.sigaction(std.posix.SIG.SEGV, &sa, null);
+        std.posix.sigaction(std.posix.SIG.INT, &sa, null);
+        std.posix.sigaction(std.posix.SIG.TERM, &sa, null);
+
         // It is incredibly frustrating that we need to run this program as root in order to get access to
         // CPU performance counters. On Linux, everything is just so much saner...
         // Anyhow, this is problematic for any command we want to profile that writes to disk as then the created
