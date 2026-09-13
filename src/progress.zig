@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 
 const Spinner = struct {
     const Self = @This();
@@ -24,8 +25,13 @@ const Spinner = struct {
 const bar = "━";
 const half_bar_left = "╸";
 const half_bar_right = "╺";
-const TIOCGWINSZ: u32 = 0x5413; // https://docs.rs/libc/latest/libc/constant.TIOCGWINSZ.html
 const WIDTH_PADDING: usize = 100;
+// https://docs.rs/libc/latest/libc/constant.TIOCGWINSZ.html
+const TIOCGWINSZ: u64 = switch (builtin.os.tag) {
+    .linux => 0x5413,
+    .macos => 1_074_295_912,
+    else => @compileError("unsupported OS"),
+};
 
 const Winsize = extern struct {
     ws_row: c_ushort,
@@ -36,7 +42,11 @@ const Winsize = extern struct {
 
 pub fn getScreenWidth(stdout: std.posix.fd_t) usize {
     var winsize: Winsize = undefined;
-    _ = std.os.linux.ioctl(stdout, TIOCGWINSZ, @intFromPtr(&winsize));
+    switch (builtin.os.tag) {
+        .linux => _ = std.os.linux.ioctl(stdout, @intCast(TIOCGWINSZ), @intFromPtr(&winsize)),
+        .macos => _ = std.c.ioctl(stdout, TIOCGWINSZ, @intFromPtr(&winsize)),
+        else => @compileError("unsupported OS"),
+    }
     return @intCast(winsize.ws_col);
 }
 

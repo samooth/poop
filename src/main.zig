@@ -1,10 +1,11 @@
 const std = @import("std");
-const PERF = std.os.linux.PERF;
 const fd_t = std.posix.fd_t;
 const pid_t = std.os.pid_t;
 const assert = std.debug.assert;
 const progress = @import("./progress.zig");
 const MAX_SAMPLES = 10000;
+const builtin = @import("builtin");
+const native_os = builtin.os.tag;
 
 const usage_text =
     \\Usage: poop [options] <command1> ... <commandN>
@@ -19,56 +20,39 @@ const usage_text =
     \\
 ;
 
-const PerfMeasurement = struct {
-    name: []const u8,
-    config: PERF.COUNT.HW,
-};
-
-const perf_measurements = [_]PerfMeasurement{
-    .{ .name = "cpu_cycles", .config = PERF.COUNT.HW.CPU_CYCLES },
-    .{ .name = "instructions", .config = PERF.COUNT.HW.INSTRUCTIONS },
-    .{ .name = "cache_references", .config = PERF.COUNT.HW.CACHE_REFERENCES },
-    .{ .name = "cache_misses", .config = PERF.COUNT.HW.CACHE_MISSES },
-    .{ .name = "branch_misses", .config = PERF.COUNT.HW.BRANCH_MISSES },
+const Perf = switch (native_os) {
+    .linux => @import("linux.zig").Perf,
+    .macos => @import("darwin.zig").Perf,
+    else => @compileError("unsupported OS"),
 };
 
 const Command = struct {
     raw_cmd: []const u8,
     argv: []const []const u8,
-    measurements: Measurements,
+    measurements: Measurements(Sample),
     sample_count: usize,
 
-    const Measurements = struct {
-        wall_time: Measurement,
-        peak_rss: Measurement,
-        cpu_cycles: Measurement,
-        instructions: Measurement,
-        cache_references: Measurement,
-        cache_misses: Measurement,
-        branch_misses: Measurement,
-    };
+    fn Measurements(T: type) type {
+        const ti = @typeInfo(T).@"struct";
+        var field_names: [ti.fields.len][]const u8 = undefined;
+        const field_types: [ti.fields.len]type = [_]type{Measurement} ** ti.fields.len;
+        inline for (ti.fields, 0..) |field, idx| {
+            field_names[idx] = field.name;
+        }
+        return @Struct(
+            .auto,
+            null,
+            &field_names,
+            &field_types,
+            &@splat(.{}),
+        );
+    }
 };
 
-const Sample = struct {
-    wall_time: u64,
-    cpu_cycles: u64,
-    instructions: u64,
-    cache_references: u64,
-    cache_misses: u64,
-    branch_misses: u64,
-    peak_rss: u64,
-
-    pub fn lessThanContext(comptime field: []const u8) type {
-        return struct {
-            fn lessThan(
-                _: void,
-                lhs: Sample,
-                rhs: Sample,
-            ) bool {
-                return @field(lhs, field) < @field(rhs, field);
-            }
-        };
-    }
+const Sample = switch (native_os) {
+    .linux => @import("linux.zig").Sample,
+    .macos => @import("darwin.zig").Sample,
+    else => @compileError("unsupported OS"),
 };
 
 const ColorMode = enum {
@@ -180,7 +164,9 @@ pub fn main(init: std.process.Init.Minimal) !void {
         },
     };
 
-    var perf_fds: [perf_measurements.len]fd_t = @splat(-1);
+    var perf: Perf = try .init(gpa, io, environ_map);
+    defer perf.deinit();
+
     var samples_buf: [MAX_SAMPLES]Sample = undefined;
 
     for (commands.items, 1..) |*command, command_n| {
@@ -202,61 +188,11 @@ pub fn main(init: std.process.Init.Minimal) !void {
             sample_index < samples_buf.len) : (sample_index += 1)
         {
             if (terminal.mode != .no_color) try bar.render(io);
-            for (perf_measurements, &perf_fds) |measurement, *perf_fd| {
-                var attr: std.os.linux.perf_event_attr = .{
-                    .type = PERF.TYPE.HARDWARE,
-                    .config = @intFromEnum(measurement.config),
-                    .flags = .{
-                        .disabled = true,
-                        .exclude_kernel = true,
-                        .exclude_hv = true,
-                        .inherit = true,
-                        .enable_on_exec = true,
-                    },
-                };
-                perf_fd.* = std.posix.perf_event_open(&attr, 0, -1, perf_fds[0], PERF.FLAG.FD_CLOEXEC) catch |err| {
-                    std.debug.panic("unable to open perf event: {t}\n", .{err});
-                };
-            }
-
-            _ = std.os.linux.ioctl(perf_fds[0], PERF.EVENT_IOC.DISABLE, PERF.IOC_FLAG_GROUP);
-            _ = std.os.linux.ioctl(perf_fds[0], PERF.EVENT_IOC.RESET, PERF.IOC_FLAG_GROUP);
-
-            const start = std.Io.Timestamp.now(io, .awake);
-
-            var child = try std.process.spawn(io, .{
-                .argv = command.argv,
-                .stdin = .inherit,
-                .stdout = .ignore,
-                .stderr = .pipe,
-                .request_resource_usage_statistics = true,
-            });
-
-            var buffer: [4096]u8 = undefined;
-            var child_stderr = child.stderr.?.readerStreaming(io, &buffer);
 
             var stderr_buffer: [4096]u8 = undefined;
             var w = std.Io.Writer.fixed(&stderr_buffer);
             var discarded: ?usize = null;
-
-            while (true) {
-                _ = child_stderr.interface.stream(&w, .unlimited) catch |err| switch (err) {
-                    error.ReadFailed => return child_stderr.err.?,
-                    error.WriteFailed => {
-                        discarded = try child_stderr.interface.discardRemaining();
-                        break;
-                    },
-                    error.EndOfStream => break,
-                };
-            }
-
-            const term = child.wait(io) catch |err| {
-                std.debug.print("\nerror: Couldn't execute {s}: {t}\n", .{ command.argv[0], err });
-                std.process.exit(1);
-            };
-            const duration = start.untilNow(io, .awake);
-            _ = std.os.linux.ioctl(perf_fds[0], PERF.EVENT_IOC.DISABLE, PERF.IOC_FLAG_GROUP);
-            const peak_rss = child.resource_usage_statistics.getMaxRss() orelse 0;
+            const term = try perf.measure(command.argv, &w, &discarded);
 
             switch (term) {
                 .exited => |code| {
@@ -296,19 +232,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 },
             }
 
-            samples_buf[sample_index] = .{
-                .wall_time = @intCast(duration.toNanoseconds()),
-                .peak_rss = peak_rss,
-                .cpu_cycles = readPerfFd(perf_fds[0]),
-                .instructions = readPerfFd(perf_fds[1]),
-                .cache_references = readPerfFd(perf_fds[2]),
-                .cache_misses = readPerfFd(perf_fds[3]),
-                .branch_misses = readPerfFd(perf_fds[4]),
-            };
-            for (&perf_fds) |*perf_fd| {
-                _ = std.os.linux.close(perf_fd.*);
-                perf_fd.* = -1;
-            }
+            samples_buf[sample_index] = perf.measurements.?.toSample();
 
             if (terminal.mode != .no_color) {
                 bar.estimate = est_total: {
@@ -330,15 +254,16 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
         const all_samples = samples_buf[0..sample_index];
 
-        command.measurements = .{
-            .wall_time = Measurement.compute(all_samples, "wall_time", .nanoseconds),
-            .peak_rss = Measurement.compute(all_samples, "peak_rss", .bytes),
-            .cpu_cycles = Measurement.compute(all_samples, "cpu_cycles", .count),
-            .instructions = Measurement.compute(all_samples, "instructions", .count),
-            .cache_references = Measurement.compute(all_samples, "cache_references", .count),
-            .cache_misses = Measurement.compute(all_samples, "cache_misses", .count),
-            .branch_misses = Measurement.compute(all_samples, "branch_misses", .count),
-        };
+        const ti = @typeInfo(Sample).@"struct";
+        inline for (ti.fields) |field| {
+            const unit = if (comptime std.mem.eql(u8, field.name, "wall_time"))
+                .nanoseconds
+            else if (comptime std.mem.eql(u8, field.name, "peak_rss"))
+                .bytes
+            else
+                .count;
+            @field(command.measurements, field.name) = Measurement.compute(all_samples, field.name, unit);
+        }
         command.sample_count = all_samples.len;
 
         {
@@ -389,7 +314,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
             try stdout_w.writeAll("\n");
 
-            inline for (@typeInfo(Command.Measurements).@"struct".fields) |field| {
+            inline for (@typeInfo(Command.Measurements(Sample)).@"struct".fields) |field| {
                 const measurement = @field(command.measurements, field.name);
                 const first_measurement = if (command_n == 1)
                     null
@@ -408,15 +333,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
 fn parseCmd(arena: std.mem.Allocator, list: *std.ArrayList([]const u8), cmd: []const u8) !void {
     var it = std.mem.tokenizeScalar(u8, cmd, ' ');
     while (it.next()) |s| try list.append(arena, s);
-}
-
-fn readPerfFd(fd: fd_t) usize {
-    var result: usize = 0;
-    const n = std.posix.read(fd, std.mem.asBytes(&result)) catch |err| {
-        std.debug.panic("unable to read perf fd: {s}\n", .{@errorName(err)});
-    };
-    assert(n == @sizeOf(usize));
-    return result;
 }
 
 const Measurement = struct {
