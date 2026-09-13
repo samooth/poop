@@ -76,8 +76,9 @@ pub const Perf = struct {
     perf_fds: [perf_measurements.len]fd_t = @splat(-1),
     measurements: ?Measurements = null,
 
-    pub fn init(gpa: std.mem.Allocator) !Perf {
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, environ_map: std.process.Environ.Map) !Perf {
         _ = gpa;
+        _ = environ_map;
         var perf_fds: [perf_measurements.len]fd_t = @splat(-1);
 
         for (perf_measurements, &perf_fds) |measurement, *perf_fd| {
@@ -98,7 +99,7 @@ pub const Perf = struct {
             };
         }
 
-        return Perf{ .perf_fds = perf_fds };
+        return Perf{ .io = io, .perf_fds = perf_fds };
     }
 
     pub fn deinit(perf: *Perf) void {
