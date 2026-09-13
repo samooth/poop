@@ -573,8 +573,6 @@ pub const Perf = struct {
         try kpep_error(kpep_db_create(null, &db_ptr));
         const db = db_ptr.?;
 
-        // try listAvailableEvents(db, gpa);
-
         var config_ptr: ?*kpep_config = null;
         try kpep_error(kpep_config_create(db, &config_ptr));
         const config = config_ptr.?;
@@ -630,34 +628,6 @@ pub const Perf = struct {
         kpc_error(kpc_set_thread_counting(0)) catch {};
         kpep_db_free(perf.db);
         kpep_config_free(perf.config);
-    }
-
-    fn listAvailableEvents(db: *kpep_db, gpa: std.mem.Allocator) Error!void {
-        const db_int: *kpep_db_internal = @ptrCast(@alignCast(db));
-
-        var events_count: usize = 0;
-        try kpep_error(kpep_db_events_count(db, &events_count));
-
-        const events = try gpa.alloc(?*const kpep_event, events_count);
-        defer gpa.free(events);
-        try kpep_error(kpep_db_events(db, events.ptr, events.len * @sizeOf(*kpep_event)));
-
-        std.debug.print("------------------------\n", .{});
-        std.debug.print("PMC database: {s} ({s})\n", .{ db_int.name orelse "unknown", db_int.marketing_name orelse "" });
-        std.debug.print("Fixed counters: {d}\n", .{db_int.fixed_counter_count});
-        std.debug.print("Configurable counters: {d}\n", .{db_int.config_counter_count});
-
-        std.debug.print("Events:\n", .{});
-        for (events) |event| {
-            const ev = event orelse continue;
-            std.debug.print("\t{s}", .{ev.name});
-            if (ev.description) |desc| {
-                std.debug.print(" - {s}", .{desc});
-            }
-            std.debug.print("\n", .{});
-        }
-
-        std.debug.print("------------------------\n", .{});
     }
 
     fn addEvent(db: *kpep_db, config: *kpep_config, event_name: PerfEventName) Error!PerfEvent {
@@ -929,3 +899,40 @@ pub const Perf = struct {
         try kdebug_trace_enable(false);
     }
 };
+
+pub fn listAvailableEvents(arena: std.mem.Allocator) void {
+    listAvailableEventsImpl(arena) catch |err| {
+        std.debug.print("could not list available CPU performance counters events: {s}\n", .{@errorName(err)});
+        std.process.exit(1);
+    };
+}
+
+fn listAvailableEventsImpl(arena: std.mem.Allocator) Error!void {
+    var db_ptr: ?*kpep_db = null;
+    try kpep_error(kpep_db_create(null, &db_ptr));
+    const db = db_ptr orelse return error.DbNotFound;
+    const db_int: *kpep_db_internal = @ptrCast(@alignCast(db));
+
+    var events_count: usize = 0;
+    try kpep_error(kpep_db_events_count(db, &events_count));
+
+    const events = try arena.alloc(?*const kpep_event, events_count);
+    try kpep_error(kpep_db_events(db, events.ptr, events.len * @sizeOf(*kpep_event)));
+
+    std.debug.print("------------------------\n", .{});
+    std.debug.print("PMC database: {s} ({s})\n", .{ db_int.name orelse "unknown", db_int.marketing_name orelse "" });
+    std.debug.print("Fixed counters: {d}\n", .{db_int.fixed_counter_count});
+    std.debug.print("Configurable counters: {d}\n", .{db_int.config_counter_count});
+
+    std.debug.print("Events:\n", .{});
+    for (events) |event| {
+        const ev = event orelse continue;
+        std.debug.print("\t{s}", .{ev.name});
+        if (ev.description) |desc| {
+            std.debug.print(" - {s}", .{desc});
+        }
+        std.debug.print("\n", .{});
+    }
+
+    std.debug.print("------------------------\n", .{});
+}

@@ -17,6 +17,7 @@ const usage_text =
     \\ --color <when>         (default: auto) color output mode
     \\                            available options: 'auto', 'never', 'ansi'
     \\ -f, --allow-failures   (default: false) compare performance if a non-zero exit code is returned
+    \\ --list-darwin-events   (Darwin-only) lists available CPU performance counters events
     \\
 ;
 
@@ -136,6 +137,17 @@ pub fn main(init: std.process.Init.Minimal) !void {
             }
         } else if (std.mem.eql(u8, arg, "-f") or std.mem.eql(u8, arg, "--allow-failures")) {
             allow_failures = true;
+        } else if (std.mem.eql(u8, arg, "--list-darwin-events")) {
+            switch (native_os) {
+                .macos => {
+                    @import("darwin.zig").listAvailableEvents(arena);
+                    return std.process.cleanExit(io);
+                },
+                else => {
+                    std.debug.print("unavailable option: this option requires macOS host", .{});
+                    std.process.exit(1);
+                },
+            }
         } else {
             std.debug.print("unrecognized argument: '{s}'\n{s}", .{ arg, usage_text });
             std.process.exit(1);
