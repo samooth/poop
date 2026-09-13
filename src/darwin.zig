@@ -765,14 +765,7 @@ pub const Perf = struct {
 
         var res: posix_spawn.WaitResult = undefined;
         while (true) {
-            // _ = try io.sleep(.fromMicroseconds(sample_period_ns / 1000 * 2), .awake);
-
-            const tres = posix_spawn.wait4(pid, posix_spawn.WNOHANG, &rusage) catch |err| blk: {
-                switch (err) {
-                    error.Interrupted => break :blk null,
-                    else => return err,
-                }
-            };
+            const tres = try posix_spawn.wait4(pid, posix_spawn.WNOHANG, &rusage);
 
             try kperf_samples.ensureUnusedCapacity(arena, nbufs);
             const count = try kdebug_trace_read(kperf_tmp_buffer);
@@ -786,11 +779,9 @@ pub const Perf = struct {
                 kperf_samples.appendAssumeCapacity(raw);
             }
 
-            if (tres) |tr| {
-                if (tr.pid == pid) {
-                    res = tr;
-                    break;
-                }
+            if (tres.pid != 0) {
+                res = tres;
+                break;
             }
         }
 

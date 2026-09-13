@@ -274,7 +274,7 @@ pub fn wait4(pid: pid_t, flags: u32, rusage: ?*std.posix.rusage) Error!WaitResul
                 .pid = @intCast(rc),
                 .status = status,
             },
-            .INTR => if (flags & WNOHANG == WNOHANG) return error.Interrupted else continue,
+            .INTR => continue,
             .CHILD => return error.ChildExecFailed,
             .INVAL => unreachable, // Invalid flags.
             else => unreachable,
