@@ -442,16 +442,15 @@ fn kpc_error(res: c_int) Error!void {
 
 const PerfEventName = struct {
     name: [:0]const u8,
-    aliases: [2]?[:0]const u8,
+    aliases: [3]?[:0]const u8,
 };
 
 const perf_event_names = [_]PerfEventName{
-    .{ .name = "cycles", .aliases = .{ "FIXED_CYCLES", null } },
-    .{ .name = "instructions", .aliases = .{ "FIXED_INSTRUCTIONS", null } },
-    // .{ .name = "branches", .aliases = .{ "INST_BRANCH", null } },
-    .{ .name = "branch-misses", .aliases = .{ "BRANCH_MISPRED_NONSPEC", "BRANCH_MISPREDICT" } },
-    .{ .name = "l1d-cache-misses-loads", .aliases = .{ "L1D_CACHE_MISS_LD", "L1D_CACHE_MISS_LD_NONSPEC" } },
-    // .{ .name = "l1d-cache-misses-stores", .aliases = .{ "L1D_CACHE_MISS_ST", "L1D_CACHE_MISS_ST_NONSPEC" } },
+    .{ .name = "cycles", .aliases = .{ "ARM_CPU_CYCLE", "CORE_ACTIVE_CYCLE", "FIXED_CYCLES" } },
+    .{ .name = "instructions", .aliases = .{ "ARM_INST_RETIRED", "INST_ALL", "FIXED_INSTRUCTIONS" } },
+    .{ .name = "cache-references", .aliases = .{ "ARM_L1D_CACHE", null, null } },
+    .{ .name = "cache-misses", .aliases = .{ "ARM_L1D_CACHE_REFILL", "L1D_CACHE_MISS_LD", "L1D_CACHE_MISS_LD_NONSPEC" } },
+    .{ .name = "branch-misses", .aliases = .{ "ARM_BR_MIS_PRED", "BRANCH_MISPRED_NONSPEC", "BRANCH_MISPREDICT" } },
 };
 
 const PerfEvent = struct {
@@ -469,43 +468,11 @@ pub const Measurements = struct {
         .peak_rss = 0,
         .measurements = undefined,
     };
-
-    pub fn toSample(self: Measurements) Sample {
-        return .{
-            .wall_time = @intCast(self.duration.toNanoseconds()),
-            .peak_rss = self.peak_rss,
-            .cpu_cycles = self.measurements[0],
-            .instructions = self.measurements[1],
-            .branch_misses = self.measurements[2],
-            .l1d_cache_misses_ld = self.measurements[3],
-        };
-    }
 };
 
 const ThreadCounters = struct {
     timestamp: u64,
     counters: [KPC_MAX_COUNTERS]u64,
-};
-
-pub const Sample = struct {
-    wall_time: u64,
-    cpu_cycles: u64,
-    instructions: u64,
-    branch_misses: u64,
-    l1d_cache_misses_ld: u64,
-    peak_rss: u64,
-
-    pub fn lessThanContext(comptime field: []const u8) type {
-        return struct {
-            pub fn lessThan(
-                _: void,
-                lhs: Sample,
-                rhs: Sample,
-            ) bool {
-                return @field(lhs, field) < @field(rhs, field);
-            }
-        };
-    }
 };
 
 const UserInfo = struct {
