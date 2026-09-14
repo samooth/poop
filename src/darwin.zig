@@ -237,11 +237,7 @@ pub const Perf = struct {
         };
         try attr.set(flags);
 
-        const rc = std.c.open("/dev/null", .{ .ACCMODE = .RDWR });
-        const dev_null_fd: std.posix.fd_t = switch (std.posix.errno(rc)) {
-            .SUCCESS => @intCast(rc),
-            else => @panic("TODO"),
-        };
+        const dev_null_fd = try getDevNullFd();
         defer _ = std.c.close(dev_null_fd);
 
         var stderr_fds: [2]std.posix.fd_t = undefined;
@@ -461,6 +457,24 @@ pub const Perf = struct {
         try kperf.kdebug_trace_enable(false);
     }
 };
+
+fn getDevNullFd() !std.posix.fd_t {
+    while (true) {
+        const rc = std.c.open("/dev/null", .{ .ACCMODE = .RDWR });
+        switch (std.posix.errno(rc)) {
+            .SUCCESS => return @intCast(rc),
+            .INTR => continue,
+            .ACCES => return error.AccessDenied,
+            .MFILE => return error.ProcessFdQuotaExceeded,
+            .NFILE => return error.SystemFdQuotaExceeded,
+            .NODEV => return error.NoDevice,
+            .NOENT => return error.FileNotFound,
+            .NOMEM => return error.SystemResources,
+            .PERM => return error.PermissionDenied,
+            else => |err| return std.posix.unexpectedErrno(err),
+        }
+    }
+}
 
 pub fn listAvailableEvents(arena: std.mem.Allocator) void {
     listAvailableEventsImpl(arena) catch |err| {
