@@ -277,11 +277,9 @@ pub const Perf = struct {
 
         var rusage: std.posix.rusage = undefined;
 
-        const mach_task = try posix_spawn.machTaskForPid(pid);
+        try std.posix.kill(pid, std.c.SIG.CONT); // resume running child process
 
         const start = std.Io.Timestamp.now(perf.io, .awake);
-
-        try mach_task.@"resume"();
 
         var buffer: [4096]u8 = undefined;
         var plist: [1]std.posix.pollfd = .{
