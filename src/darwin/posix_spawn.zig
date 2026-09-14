@@ -8,7 +8,6 @@ const mode_t = system.mode_t;
 const pid_t = system.pid_t;
 const unexpectedErrno = posix.unexpectedErrno;
 const toPosixPath = posix.toPosixPath;
-const WaitPidResult = posix.WaitPidResult;
 
 pub const WNOHANG = 1;
 
@@ -262,7 +261,7 @@ pub fn spawnp(file: []const u8, actions: ?Actions, attr: ?Attr, argv: ?[*:null]?
 
 pub const WaitResult = struct {
     pid: pid_t,
-    status: c_int,
+    term: std.process.Child.Term,
 };
 
 pub fn wait4(pid: pid_t, flags: u32, rusage: ?*std.posix.rusage) Error!WaitResult {
@@ -270,9 +269,9 @@ pub fn wait4(pid: pid_t, flags: u32, rusage: ?*std.posix.rusage) Error!WaitResul
     while (true) {
         const rc = system.wait4(pid, &status, @intCast(flags), rusage);
         switch (errno(rc)) {
-            .SUCCESS => return WaitResult{
-                .pid = @intCast(rc),
-                .status = status,
+            .SUCCESS => return .{
+                .pid = rc,
+                .term = std.Io.Threaded.statusToTerm(@bitCast(status)),
             },
             .INTR => continue,
             .CHILD => return error.ChildExecFailed,

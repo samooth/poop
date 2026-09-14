@@ -293,9 +293,10 @@ pub const Perf = struct {
             try w.writeAll(buffer[0..nread]);
         }
 
-        var res: posix_spawn.WaitResult = undefined;
+        var term: std.process.Child.Term = undefined;
         while (true) {
-            const tres = try posix_spawn.wait4(pid, posix_spawn.WNOHANG, &rusage);
+            const res = try posix_spawn.wait4(pid, posix_spawn.WNOHANG, &rusage);
+            term = res.term;
 
             try kperf_samples.ensureUnusedCapacity(arena, nbufs);
             const count = try kperf.kdebug_trace_read(kperf_tmp_buffer);
@@ -309,10 +310,7 @@ pub const Perf = struct {
                 kperf_samples.appendAssumeCapacity(raw);
             }
 
-            if (tres.pid != 0) {
-                res = tres;
-                break;
-            }
+            if (res.pid != 0) break;
         }
 
         const duration = start.untilNow(perf.io, .awake);
@@ -418,7 +416,7 @@ pub const Perf = struct {
         }
         perf.measurements = measurements;
 
-        return std.Io.Threaded.statusToTerm(@bitCast(res.status));
+        return term;
     }
 
     fn setupCounters(pid: std.posix.pid_t, buffer_size: usize) !void {
