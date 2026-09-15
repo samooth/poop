@@ -38,6 +38,7 @@ const KPERF_TIMER_MAX = kperf.KPERF_TIMER_MAX;
 const KPERF_SAMPLER = kperf.KPERF_SAMPLER;
 
 const sample_period_ns = 1_000_000;
+const sample_period_us = sample_period_ns / 1000;
 
 const PerfEventName = struct {
     name: [:0]const u8,
@@ -171,7 +172,8 @@ pub const Perf = struct {
         try kpc_error(kpc_set_counting(classes));
         try kpc_error(kpc_set_thread_counting(classes));
 
-        _ = try io.sleep(.fromMicroseconds(1000), .awake);
+        // Wait for the kernel to set up initialize CPU counters
+        _ = try io.sleep(.fromMicroseconds(sample_period_us), .awake);
 
         return Perf{
             .gpa = gpa,
@@ -311,6 +313,8 @@ pub const Perf = struct {
             }
 
             if (res.pid != 0) break;
+
+            _ = try perf.io.sleep(.fromMicroseconds(sample_period_us * 2), .awake);
         }
 
         const duration = start.untilNow(perf.io, .awake);
