@@ -2,6 +2,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const fd_t = std.posix.fd_t;
 const PERF = std.os.linux.PERF;
+const Sample = @import("main.zig").Sample;
 
 const PerfMeasurement = struct {
     name: []const u8,
@@ -25,22 +26,10 @@ fn readPerfFd(fd: fd_t) usize {
     return result;
 }
 
-pub const Measurements = struct {
-    duration: std.Io.Duration,
-    peak_rss: usize,
-    measurements: [perf_measurements.len]u64,
-
-    const empty = Measurements{
-        .duration = undefined,
-        .peak_rss = 0,
-        .measurements = undefined,
-    };
-};
-
 pub const Perf = struct {
     io: std.Io,
-    perf_fds: [perf_measurements.len]fd_t = @splat(-1),
-    measurements: ?Measurements = null,
+    perf_fds: [perf_measurements.len]fd_t = undefined,
+    sample: Sample = undefined,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, environ_map: std.process.Environ.Map) !Perf {
         _ = gpa;
@@ -76,6 +65,9 @@ pub const Perf = struct {
     }
 
     pub fn measure(perf: *Perf, argv: []const []const u8, w: *std.Io.Writer, discarded: *?usize) !std.process.Child.Term {
+        _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.DISABLE, PERF.IOC_FLAG_GROUP);
+        _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.RESET, PERF.IOC_FLAG_GROUP);
+
         const start = std.Io.Timestamp.now(perf.io, .awake);
 
         var child = try std.process.spawn(perf.io, .{
@@ -85,9 +77,6 @@ pub const Perf = struct {
             .stderr = .pipe,
             .request_resource_usage_statistics = true,
         });
-
-        _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.DISABLE, PERF.IOC_FLAG_GROUP);
-        _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.RESET, PERF.IOC_FLAG_GROUP);
 
         var buffer: [4096]u8 = undefined;
         var child_stderr = child.stderr.?.readerStreaming(perf.io, &buffer);
@@ -111,13 +100,15 @@ pub const Perf = struct {
 
         _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.DISABLE, PERF.IOC_FLAG_GROUP);
 
-        var measurements: Measurements = .empty;
-        measurements.duration = duration;
-        measurements.peak_rss = child.resource_usage_statistics.getMaxRss() orelse 0;
-        for (&perf.perf_fds, &measurements.measurements) |fd, *measurement| {
-            measurement.* = readPerfFd(fd);
-        }
-        perf.measurements = measurements;
+        perf.sample = .{
+            .wall_time = @intCast(duration.toNanoseconds()),
+            .peak_rss = child.resource_usage_statistics.getMaxRss() orelse 0,
+            .cpu_cycles = readPerfFd(perf.perf_fds[0]),
+            .instructions = readPerfFd(perf.perf_fds[1]),
+            .cache_references = readPerfFd(perf.perf_fds[2]),
+            .cache_misses = readPerfFd(perf.perf_fds[3]),
+            .branch_misses = readPerfFd(perf.perf_fds[4]),
+        };
 
         return term;
     }

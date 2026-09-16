@@ -7,6 +7,7 @@
 const std = @import("std");
 const kperf = @import("darwin/kperf.zig");
 const posix_spawn = @import("darwin/posix_spawn.zig");
+const Sample = @import("main.zig").Sample;
 
 const Error = kperf.Error;
 
@@ -58,18 +59,6 @@ const PerfEvent = struct {
     ev: *kpep_event,
 };
 
-pub const Measurements = struct {
-    duration: std.Io.Duration,
-    peak_rss: usize,
-    measurements: [perf_event_names.len]u64,
-
-    const empty = Measurements{
-        .duration = undefined,
-        .peak_rss = 0,
-        .measurements = undefined,
-    };
-};
-
 const ThreadCounters = struct {
     timestamp: u64,
     counters: [KPC_MAX_COUNTERS]u64,
@@ -94,7 +83,7 @@ pub const Perf = struct {
     // Counter map contains events.len elements and NOT counter_count which may come as a surprise.
     counter_map: [KPC_MAX_COUNTERS]usize,
     counter_count: u32,
-    measurements: ?Measurements = null,
+    sample: Sample = undefined,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, environ_map: std.process.Environ.Map) Error!Perf {
         // Once we set the performance counters, we need to unset them even when encountering a SIGINT, etc.
@@ -319,10 +308,6 @@ pub const Perf = struct {
 
         const duration = start.untilNow(perf.io, .awake);
 
-        var measurements: Measurements = .empty;
-        measurements.duration = duration;
-        measurements.peak_rss = @intCast(rusage.maxrss);
-
         var counters: [KPC_MAX_COUNTERS]u64 = undefined;
         var counters_per_thread: std.AutoHashMap(u64, struct { ?ThreadCounters, ?ThreadCounters }) = .init(arena);
         const exp_count = perf.counter_count;
@@ -414,11 +399,15 @@ pub const Perf = struct {
             }
         }
 
-        for (&measurements.measurements, 0..) |*measurement, idx| {
-            const count = total_counters[perf.counter_map[idx]];
-            measurement.* = count;
-        }
-        perf.measurements = measurements;
+        perf.sample = .{
+            .wall_time = @intCast(duration.toNanoseconds()),
+            .peak_rss = @intCast(rusage.maxrss),
+            .cpu_cycles = total_counters[perf.counter_map[0]],
+            .instructions = total_counters[perf.counter_map[1]],
+            .cache_references = total_counters[perf.counter_map[2]],
+            .cache_misses = total_counters[perf.counter_map[3]],
+            .branch_misses = total_counters[perf.counter_map[4]],
+        };
 
         return term;
     }

@@ -44,7 +44,7 @@ const Command = struct {
     };
 };
 
-const Sample = struct {
+pub const Sample = struct {
     wall_time: u64,
     cpu_cycles: u64,
     instructions: u64,
@@ -254,28 +254,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 },
             }
 
-            const measurements = perf.measurements.?;
-            samples_buf[sample_index] = switch (native_os) {
-                .linux => .{
-                    .wall_time = @intCast(measurements.duration.toNanoseconds()),
-                    .peak_rss = measurements.peak_rss,
-                    .cpu_cycles = measurements.measurements[0],
-                    .instructions = measurements.measurements[1],
-                    .cache_references = measurements.measurements[2],
-                    .cache_misses = measurements.measurements[3],
-                    .branch_misses = measurements.measurements[4],
-                },
-                .macos => .{
-                    .wall_time = @intCast(measurements.duration.toNanoseconds()),
-                    .peak_rss = measurements.peak_rss,
-                    .cpu_cycles = measurements.measurements[0],
-                    .instructions = measurements.measurements[1],
-                    .cache_references = measurements.measurements[2],
-                    .cache_misses = measurements.measurements[3],
-                    .branch_misses = measurements.measurements[4],
-                },
-                else => @compileError("unsupported OS"),
-            };
+            samples_buf[sample_index] = perf.sample;
 
             if (terminal.mode != .no_color) {
                 bar.estimate = est_total: {
