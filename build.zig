@@ -2,6 +2,9 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 pub fn build(b: *std.Build) void {
+    if (builtin.zig_version.major != 0 or builtin.zig_version.minor < 16 or builtin.zig_version.minor > 17) {
+        @compileError("poop requires Zig 0.16.0 or 0.17.0");
+    }
     const io = b.graph.io;
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});

@@ -116,7 +116,7 @@ pub const Perf = struct {
         // however, all we gotta do is set e[ug]id to the user's real values (the user who is invoking the profiler
         // with sudo). This will be best-effort in the sense that we will try to infer this from `SUDO_USER`.
         const user_info: ?UserInfo = if (environ_map.get("SUDO_USER")) |name| blk: {
-            const name_c = try gpa.dupeZ(u8, name);
+            const name_c = try gpa.dupeSentinel(u8, name, 0);
             defer gpa.free(name_c);
             const passwd = std.c.getpwnam(name_c) orelse break :blk null;
             break :blk .{ .uid = passwd.uid, .gid = passwd.gid };
@@ -248,7 +248,7 @@ pub const Perf = struct {
         try actions.close(stderr_fds[1]);
 
         const argv_buf = try arena.allocSentinel(?[*:0]u8, argv.len, null);
-        for (argv, argv_buf) |arg, *out_arg| out_arg.* = (try arena.dupeZ(u8, arg)).ptr;
+        for (argv, argv_buf) |arg, *out_arg| out_arg.* = (try arena.dupeSentinel(u8, arg, 0)).ptr;
 
         const pid = try posix_spawn.spawnp(argv[0], actions, attr, argv_buf, std.c.environ);
 

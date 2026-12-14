@@ -6,15 +6,19 @@ const Sample = @import("main.zig").Sample;
 
 const PerfMeasurement = struct {
     name: []const u8,
-    config: PERF.COUNT.HW,
+    /// `perf_event_attr.config` value. These are the stable kernel
+    /// `PERF_COUNT_HW_*` values, matching `PERF.COUNT.HW` in std; spelled out
+    /// because converting the enum with `@intFromEnum` is rewritten by the
+    /// Zig 0.17 formatter to the 0.17-only `@backingInt`.
+    config: u64,
 };
 
 const perf_measurements = [_]PerfMeasurement{
-    .{ .name = "cpu_cycles", .config = PERF.COUNT.HW.CPU_CYCLES },
-    .{ .name = "instructions", .config = PERF.COUNT.HW.INSTRUCTIONS },
-    .{ .name = "cache_references", .config = PERF.COUNT.HW.CACHE_REFERENCES },
-    .{ .name = "cache_misses", .config = PERF.COUNT.HW.CACHE_MISSES },
-    .{ .name = "branch_misses", .config = PERF.COUNT.HW.BRANCH_MISSES },
+    .{ .name = "cpu_cycles", .config = 0 }, // PERF_COUNT_HW_CPU_CYCLES
+    .{ .name = "instructions", .config = 1 }, // PERF_COUNT_HW_INSTRUCTIONS
+    .{ .name = "cache_references", .config = 2 }, // PERF_COUNT_HW_CACHE_REFERENCES
+    .{ .name = "cache_misses", .config = 3 }, // PERF_COUNT_HW_CACHE_MISSES
+    .{ .name = "branch_misses", .config = 5 }, // PERF_COUNT_HW_BRANCH_MISSES
 };
 
 fn readPerfFd(fd: fd_t) usize {
@@ -39,7 +43,7 @@ pub const Perf = struct {
         for (perf_measurements, &perf_fds) |measurement, *perf_fd| {
             var attr: std.os.linux.perf_event_attr = .{
                 .type = PERF.TYPE.HARDWARE,
-                .config = @intFromEnum(measurement.config),
+                .config = measurement.config,
                 .flags = .{
                     .disabled = true,
                     .exclude_kernel = true,

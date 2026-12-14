@@ -397,23 +397,26 @@ pub const Error = error{
 };
 
 pub fn kpep_error(res: c_int) Error!void {
-    switch (@as(KPEP_CONFIG_ERROR, @enumFromInt(res))) {
-        .NONE => {},
-        .INVALID_ARGUMENT => return error.InvalidArgument,
-        .OUT_OF_MEMORY => return error.OutOfMemory,
-        .IO => return error.InputOutput,
-        .BUFFER_TOO_SMALL => return error.BufferTooSmall,
-        .CUR_SYSTEM_UNKNOWN => return error.CurrentSystemUnknown,
-        .DB_PATH_INVALID => return error.DbPathInvalid,
-        .DB_NOT_FOUND => return error.DbNotFound,
-        .DB_ARCH_UNSUPPORTED => return error.DbArchUnsupported,
-        .DB_VERSION_UNSUPPORTED => return error.DbVersionUnsupported,
-        .DB_CORRUPT => return error.DbCorrupt,
-        .EVENT_NOT_FOUND => return error.EventNotFound,
-        .CONFLICTING_EVENTS => return error.ConflictingEvents,
-        .COUNTERS_NOT_FORCED => return error.CountersNotForced,
-        .EVENT_UNAVAILABLE => return error.EventUnavailable,
-        .ERRNO => return error.Errno,
+    // Match the raw code (see `KPEP_CONFIG_ERROR` above) instead of casting via
+    // `@enumFromInt`: the Zig 0.17 formatter rewrites that builtin to the
+    // 0.17-only `@fromBackingInt`, which would break 0.16 builds.
+    switch (res) {
+        0 => {}, // NONE
+        1 => return error.InvalidArgument, // INVALID_ARGUMENT
+        2 => return error.OutOfMemory, // OUT_OF_MEMORY
+        3 => return error.InputOutput, // IO
+        4 => return error.BufferTooSmall, // BUFFER_TOO_SMALL
+        5 => return error.CurrentSystemUnknown, // CUR_SYSTEM_UNKNOWN
+        6 => return error.DbPathInvalid, // DB_PATH_INVALID
+        7 => return error.DbNotFound, // DB_NOT_FOUND
+        8 => return error.DbArchUnsupported, // DB_ARCH_UNSUPPORTED
+        9 => return error.DbVersionUnsupported, // DB_VERSION_UNSUPPORTED
+        10 => return error.DbCorrupt, // DB_CORRUPT
+        11 => return error.EventNotFound, // EVENT_NOT_FOUND
+        12 => return error.ConflictingEvents, // CONFLICTING_EVENTS
+        13 => return error.CountersNotForced, // COUNTERS_NOT_FORCED
+        14 => return error.EventUnavailable, // EVENT_UNAVAILABLE
+        15 => return error.Errno, // ERRNO
         else => {
             std.debug.print("unexpected kpep error code: {d}\n", .{res});
             return error.Unexpected;

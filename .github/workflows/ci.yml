@@ -4,24 +4,54 @@ on:
   push:
     branches:
       - main
+permissions:
+  contents: read
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
+        zig-version: [ 0.16.0, 0.17.0 ]
         target: [ x86-linux, x86_64-linux, aarch64-linux, riscv64-linux ]
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v4
     - uses: mlugg/setup-zig@v1
       with:
-        version: master
+        version: ${{ matrix.zig-version }}
+
+    - name: Format check
+      run: zig fmt --check src build.zig
 
     - name: Build
       run: zig build -Doptimize=ReleaseSafe -Dtarget=${{ matrix.target }}
 
+    - name: Smoke test (native)
+      if: matrix.target == 'x86_64-linux'
+      run: |
+        ./zig-out/bin/poop --help > /dev/null
+        ./zig-out/bin/poop -d 100 --color never "/bin/true" > /dev/null
+
     - name: Archive executable
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v4
       with:
-        name: poop
+        name: poop-${{ matrix.zig-version }}-${{ matrix.target }}
         path: zig-out/bin/*
+
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        zig-version: [ 0.16.0, 0.17.0 ]
+    runs-on: macos-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: mlugg/setup-zig@v1
+      with:
+        version: ${{ matrix.zig-version }}
+
+    - name: Build
+      run: zig build -Doptimize=ReleaseSafe
+
+    - name: Smoke test
+      run: ./zig-out/bin/poop --help > /dev/null

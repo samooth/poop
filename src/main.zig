@@ -66,6 +66,23 @@ pub const Sample = struct {
     }
 };
 
+/// Names of the fields of struct `T`.
+///
+/// Zig 0.17 removed `@typeInfo(T).@"struct".fields` in favour of the parallel
+/// `field_names`/`field_types` arrays, while 0.16 only exposes `fields`. This
+/// helper keeps call sites identical on both versions.
+inline fn structFieldNames(comptime T: type) []const [:0]const u8 {
+    if (comptime builtin.zig_version.major > 0 or builtin.zig_version.minor >= 17) {
+        return @typeInfo(T).@"struct".field_names;
+    } else {
+        return comptime blk: {
+            var names: [@typeInfo(T).@"struct".fields.len][:0]const u8 = undefined;
+            for (@typeInfo(T).@"struct".fields, 0..) |field, i| names[i] = field.name;
+            break :blk names[0..];
+        };
+    }
+}
+
 const ColorMode = enum {
     auto,
     never,
@@ -276,15 +293,14 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
         const all_samples = samples_buf[0..sample_index];
 
-        const ti = @typeInfo(Sample).@"struct";
-        inline for (ti.fields) |field| {
-            const unit = if (comptime std.mem.eql(u8, field.name, "wall_time"))
+        inline for (structFieldNames(Sample)) |field_name| {
+            const unit = if (comptime std.mem.eql(u8, field_name, "wall_time"))
                 .nanoseconds
-            else if (comptime std.mem.eql(u8, field.name, "peak_rss"))
+            else if (comptime std.mem.eql(u8, field_name, "peak_rss"))
                 .bytes
             else
                 .count;
-            @field(command.measurements, field.name) = Measurement.compute(all_samples, field.name, unit);
+            @field(command.measurements, field_name) = Measurement.compute(all_samples, field_name, unit);
         }
         command.sample_count = all_samples.len;
 
@@ -336,13 +352,13 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
             try stdout_w.writeAll("\n");
 
-            inline for (@typeInfo(Command.Measurements).@"struct".fields) |field| {
-                const measurement = @field(command.measurements, field.name);
+            inline for (structFieldNames(Command.Measurements)) |field_name| {
+                const measurement = @field(command.measurements, field_name);
                 const first_measurement = if (command_n == 1)
                     null
                 else
-                    @field(commands.items[0].measurements, field.name);
-                try printMeasurement(terminal, measurement, field.name, first_measurement, commands.items.len);
+                    @field(commands.items[0].measurements, field_name);
+                try printMeasurement(terminal, measurement, field_name, first_measurement, commands.items.len);
             }
 
             try stdout_w.flush(); // 💩
