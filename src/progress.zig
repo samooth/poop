@@ -40,14 +40,19 @@ const Winsize = extern struct {
     ws_ypixel: c_ushort,
 };
 
+/// Width to assume when stdout is not a terminal (the ioctl fails) or the
+/// terminal reports no columns.
+const default_screen_width: usize = 80;
+
 pub fn getScreenWidth(stdout: std.posix.fd_t) usize {
-    var winsize: Winsize = undefined;
+    var winsize: Winsize = std.mem.zeroes(Winsize);
     switch (builtin.os.tag) {
         .linux => _ = std.os.linux.ioctl(stdout, @intCast(TIOCGWINSZ), @intFromPtr(&winsize)),
         .macos => _ = std.c.ioctl(stdout, TIOCGWINSZ, @intFromPtr(&winsize)),
         else => @compileError("unsupported OS"),
     }
-    return @intCast(winsize.ws_col);
+    const width: usize = @intCast(winsize.ws_col);
+    return if (width == 0) default_screen_width else width;
 }
 
 pub const EscapeCodes = struct {
@@ -95,20 +100,20 @@ pub const ProgressBar = struct {
     /// Clears then renders bar if enough time has passed since last render.
     pub fn render(self: *Self, io: std.Io) !void {
         const now = std.Io.Timestamp.now(io, .awake);
-        if (self.last_rendered.durationTo(now).toMilliseconds() < 50 * std.time.ns_per_ms) {
+        if (self.last_rendered.durationTo(now).toNanoseconds() < 50 * std.time.ns_per_ms) {
             return;
         }
         try self.clear(io);
         self.last_rendered = now;
         const width = getScreenWidth(self.stdout.handle);
-        if (width + WIDTH_PADDING > self.buf.capacity) {
-            try self.buf.resize(self.gpa, width + WIDTH_PADDING);
-        }
+
         var aw: std.Io.Writer.Allocating = .fromArrayList(self.gpa, &self.buf);
         defer self.buf = aw.toArrayList();
         const writer = &aw.writer;
-        const bar_width = width - Spinner.frame1.len - " 10000 runs ".len - " 100% ".len;
-        const prog_len = (bar_width * 2) * self.current / self.estimate;
+        // Saturating: very narrow terminals must not underflow.
+        const bar_width = width -| Spinner.frame1.len -| " 10000 runs ".len -| " 100% ".len;
+        try aw.ensureTotalCapacity(bar_width + WIDTH_PADDING);
+        const prog_len = @min(bar_width * 2, (bar_width * 2) * self.current / @max(1, self.estimate));
         const full_bars_len: usize = @intCast(prog_len / 2);
 
         try writer.print("{s}{s}{s} {d: >5} runs ", .{ EscapeCodes.cyan, self.spinner.get(), EscapeCodes.reset, self.current });
@@ -118,21 +123,21 @@ pub const ProgressBar = struct {
         for (0..full_bars_len) |_| {
             try writer.print(bar, .{});
         }
-        if (prog_len % 2 == 1) {
+        if (prog_len % 2 == 1 and full_bars_len < bar_width) {
             try writer.print(half_bar_left, .{});
         }
         try writer.print("{s}{s}", .{ EscapeCodes.white, EscapeCodes.dim }); // white
-        if (prog_len % 2 == 0) {
+        if (prog_len % 2 == 0 and full_bars_len < bar_width) {
             try writer.print(half_bar_right, .{});
         }
-        for (0..(bar_width - full_bars_len - 1)) |_| {
+        for (0..(bar_width -| full_bars_len -| 1)) |_| {
             try writer.print(bar, .{});
         }
         try writer.print("{s}", .{EscapeCodes.reset}); // reset
         try writer.print(" {d: >3.0}% ", .{
             @as(f64, @floatFromInt(self.current)) * 100 / @as(f64, @floatFromInt(self.estimate)),
         });
-        try self.stdout.writeStreamingAll(io, self.buf.items[0..self.buf.items.len]);
+        try self.stdout.writeStreamingAll(io, aw.written());
     }
 
     pub fn clear(self: *Self, io: std.Io) !void {
