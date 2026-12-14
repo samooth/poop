@@ -33,7 +33,22 @@ fn readPerfFd(fd: fd_t) usize {
 pub const Perf = struct {
     io: std.Io,
     perf_fds: [perf_measurements.len]fd_t = undefined,
+    /// Last raw reading of each counter. With `inherit`, the kernel folds the
+    /// counts of every finished child into the parent event, so readings are
+    /// cumulative across runs and `PERF_EVENT_IOC_RESET` does not reliably
+    /// clear them. Samples are therefore reported as deltas.
+    last_counters: [perf_measurements.len]usize = @splat(0),
     sample: Sample = undefined,
+
+    /// Reads counter `index` and returns the counts since the previous read.
+    fn counterDelta(perf: *Perf, index: usize) usize {
+        const raw = readPerfFd(perf.perf_fds[index]);
+        const last = perf.last_counters[index];
+        // If the counter was reset behind our back, `raw` already is the delta.
+        const delta = if (raw >= last) raw - last else raw;
+        perf.last_counters[index] = raw;
+        return delta;
+    }
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, environ_map: std.process.Environ.Map) !Perf {
         _ = gpa;
@@ -104,14 +119,20 @@ pub const Perf = struct {
 
         _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.DISABLE, PERF.IOC_FLAG_GROUP);
 
+        const cpu_cycles = perf.counterDelta(0);
+        const instructions = perf.counterDelta(1);
+        const cache_references = perf.counterDelta(2);
+        const cache_misses = perf.counterDelta(3);
+        const branch_misses = perf.counterDelta(4);
+
         perf.sample = .{
             .wall_time = @intCast(duration.toNanoseconds()),
             .peak_rss = child.resource_usage_statistics.getMaxRss() orelse 0,
-            .cpu_cycles = readPerfFd(perf.perf_fds[0]),
-            .instructions = readPerfFd(perf.perf_fds[1]),
-            .cache_references = readPerfFd(perf.perf_fds[2]),
-            .cache_misses = readPerfFd(perf.perf_fds[3]),
-            .branch_misses = readPerfFd(perf.perf_fds[4]),
+            .cpu_cycles = cpu_cycles,
+            .instructions = instructions,
+            .cache_references = cache_references,
+            .cache_misses = cache_misses,
+            .branch_misses = branch_misses,
         };
 
         return term;
