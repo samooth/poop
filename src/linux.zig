@@ -21,11 +21,9 @@ const perf_measurements = [_]PerfMeasurement{
     .{ .name = "branch_misses", .config = 5 }, // PERF_COUNT_HW_BRANCH_MISSES
 };
 
-fn readPerfFd(fd: fd_t) usize {
+fn readPerfFd(fd: fd_t) !usize {
     var result: usize = 0;
-    const n = std.posix.read(fd, std.mem.asBytes(&result)) catch |err| {
-        std.debug.panic("unable to read perf fd: {s}\n", .{@errorName(err)});
-    };
+    const n = try std.posix.read(fd, std.mem.asBytes(&result));
     assert(n == @sizeOf(usize));
     return result;
 }
@@ -41,8 +39,8 @@ pub const Perf = struct {
     sample: Sample = undefined,
 
     /// Reads counter `index` and returns the counts since the previous read.
-    fn counterDelta(perf: *Perf, index: usize) usize {
-        const raw = readPerfFd(perf.perf_fds[index]);
+    fn counterDelta(perf: *Perf, index: usize) !usize {
+        const raw = try readPerfFd(perf.perf_fds[index]);
         const last = perf.last_counters[index];
         // If the counter was reset behind our back, `raw` already is the delta.
         const delta = if (raw >= last) raw - last else raw;
@@ -54,6 +52,9 @@ pub const Perf = struct {
         _ = gpa;
         _ = environ_map;
         var perf_fds: [perf_measurements.len]fd_t = @splat(-1);
+        errdefer for (perf_fds) |fd| {
+            if (fd >= 0) _ = std.os.linux.close(fd);
+        };
 
         for (perf_measurements, &perf_fds) |measurement, *perf_fd| {
             var attr: std.os.linux.perf_event_attr = .{
@@ -68,7 +69,7 @@ pub const Perf = struct {
                 },
             };
             perf_fd.* = std.posix.perf_event_open(&attr, 0, -1, perf_fds[0], PERF.FLAG.FD_CLOEXEC) catch |err| {
-                std.debug.panic("unable to open perf event: {t}\n", .{err});
+                std.debug.print("unable to open perf event: {t}\n", .{err});
                 return err;
             };
         }
@@ -113,17 +114,17 @@ pub const Perf = struct {
 
         const term = child.wait(perf.io) catch |err| {
             std.debug.print("\nerror: Couldn't execute {s}: {t}\n", .{ argv[0], err });
-            std.process.exit(1);
+            return err;
         };
         const duration = start.untilNow(perf.io, .awake);
 
         _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.DISABLE, PERF.IOC_FLAG_GROUP);
 
-        const cpu_cycles = perf.counterDelta(0);
-        const instructions = perf.counterDelta(1);
-        const cache_references = perf.counterDelta(2);
-        const cache_misses = perf.counterDelta(3);
-        const branch_misses = perf.counterDelta(4);
+        const cpu_cycles = try perf.counterDelta(0);
+        const instructions = try perf.counterDelta(1);
+        const cache_references = try perf.counterDelta(2);
+        const cache_misses = try perf.counterDelta(3);
+        const branch_misses = try perf.counterDelta(4);
 
         perf.sample = .{
             .wall_time = @intCast(duration.toNanoseconds()),

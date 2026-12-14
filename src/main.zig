@@ -269,11 +269,16 @@ pub fn main(init: std.process.Init.Minimal) !void {
                                 .{w.buffered()},
                             );
                         }
+                        // `std.process.exit` skips defers, so release the
+                        // performance counters explicitly (on macOS they
+                        // would stay configured and block the next run).
+                        perf.deinit();
                         std.process.exit(1);
                     }
                 },
                 else => {
                     std.debug.print("error: terminated unexpectedly\n", .{});
+                    perf.deinit();
                     std.process.exit(1);
                 },
             }
