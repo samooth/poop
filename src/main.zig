@@ -120,6 +120,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
         if (!std.mem.startsWith(u8, arg, "-")) {
             var cmd_argv: std.ArrayList([]const u8) = .empty;
             try parseCmd(arena, &cmd_argv, arg);
+            if (cmd_argv.items.len == 0) {
+                std.debug.print("empty command: '{s}'\n", .{arg});
+                std.process.exit(1);
+            }
             try commands.append(arena, .{
                 .raw_cmd = arg,
                 .argv = try cmd_argv.toOwnedSlice(arena),
@@ -143,7 +147,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 });
                 std.process.exit(1);
             };
-            max_nano_seconds = std.time.ns_per_ms * max_ms;
+            max_nano_seconds = std.math.mul(u64, std.time.ns_per_ms, max_ms) catch {
+                std.debug.print("duration '{s}' ms is too large\n", .{next});
+                std.process.exit(1);
+            };
         } else if (std.mem.eql(u8, arg, "--color")) {
             arg_i += 1;
             if (arg_i >= args.len) {
@@ -277,7 +284,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 bar.estimate = est_total: {
                     const cur_samples: u64 = sample_index + 1;
                     const ns_per_sample: u64 = @intCast(@divTrunc((first_start.untilNow(io, .awake).toNanoseconds()), cur_samples));
-                    const estimate = std.math.divCeil(u64, max_nano_seconds, ns_per_sample) catch unreachable;
+                    const estimate = if (ns_per_sample == 0)
+                        MAX_SAMPLES
+                    else
+                        std.math.divCeil(u64, max_nano_seconds, ns_per_sample) catch unreachable;
                     break :est_total @intCast(@min(MAX_SAMPLES, @max(cur_samples, estimate, min_samples)));
                 };
                 bar.current += 1;
