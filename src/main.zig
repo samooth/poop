@@ -15,6 +15,10 @@ const usage_text =
     \\
     \\Options:
     \\ -d, --duration <ms>    (default: 5000) how long to repeatedly sample each command
+    \\ -r, --runs <n>         run each command exactly n times (disables duration-based sampling)
+    \\ --min-runs <n>         (default: 3) minimum samples per command
+    \\ --max-runs <n>         (default: 10000) maximum samples per command
+    \\ -w, --warmup <n>       (default: 0) unmeasured runs before sampling (e.g. to warm caches)
     \\ --color <when>         (default: auto) color output mode
     \\                            available options: 'auto', 'never', 'ansi'
     \\ -f, --allow-failures   (default: false) compare performance if a non-zero exit code is returned
@@ -118,6 +122,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var color: ColorMode = .auto;
     var allow_failures = false;
     var export_json_path: ?[]const u8 = null;
+    var runs: ?u64 = null;
+    var min_runs: ?u64 = null;
+    var max_runs: ?u64 = null;
+    var warmup_runs: u64 = 0;
 
     var arg_i: usize = 1;
     while (arg_i < args.len) : (arg_i += 1) {
@@ -140,29 +148,22 @@ pub fn main(init: std.process.Init.Minimal) !void {
             try stdout_w.flush();
             return std.process.cleanExit(io);
         } else if (std.mem.eql(u8, arg, "-d") or std.mem.eql(u8, arg, "--duration")) {
-            arg_i += 1;
-            if (arg_i >= args.len) {
-                std.debug.print("'{s}' requires a duration in milliseconds.\n{s}", .{ arg, usage_text });
-                std.process.exit(1);
-            }
-            const next = args[arg_i];
-            const max_ms = std.fmt.parseInt(u64, next, 10) catch |err| {
-                std.debug.print("unable to parse --duration argument '{s}': {s}\n", .{
-                    next, @errorName(err),
-                });
-                std.process.exit(1);
-            };
+            const next = optionValue(args, &arg_i, arg, "a duration in milliseconds");
+            const max_ms = parseCount(arg, next);
             max_nano_seconds = std.math.mul(u64, std.time.ns_per_ms, max_ms) catch {
                 std.debug.print("duration '{s}' ms is too large\n", .{next});
                 std.process.exit(1);
             };
+        } else if (std.mem.eql(u8, arg, "-r") or std.mem.eql(u8, arg, "--runs")) {
+            runs = parseCount(arg, optionValue(args, &arg_i, arg, "a run count"));
+        } else if (std.mem.eql(u8, arg, "--min-runs")) {
+            min_runs = parseCount(arg, optionValue(args, &arg_i, arg, "a run count"));
+        } else if (std.mem.eql(u8, arg, "--max-runs")) {
+            max_runs = parseCount(arg, optionValue(args, &arg_i, arg, "a run count"));
+        } else if (std.mem.eql(u8, arg, "-w") or std.mem.eql(u8, arg, "--warmup")) {
+            warmup_runs = parseCount(arg, optionValue(args, &arg_i, arg, "a run count"));
         } else if (std.mem.eql(u8, arg, "--color")) {
-            arg_i += 1;
-            if (arg_i >= args.len) {
-                std.debug.print("'{s}' requires a mode; options are 'auto', 'never', and 'ansi'.\n{s}", .{ arg, usage_text });
-                std.process.exit(1);
-            }
-            const next = args[arg_i];
+            const next = optionValue(args, &arg_i, arg, "a mode ('auto', 'never' or 'ansi')");
             if (std.meta.stringToEnum(ColorMode, next)) |when| {
                 color = when;
             } else {
@@ -177,12 +178,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         } else if (std.mem.eql(u8, arg, "-f") or std.mem.eql(u8, arg, "--allow-failures")) {
             allow_failures = true;
         } else if (std.mem.eql(u8, arg, "--export-json")) {
-            arg_i += 1;
-            if (arg_i >= args.len) {
-                std.debug.print("'{s}' requires a file path.\n{s}", .{ arg, usage_text });
-                std.process.exit(1);
-            }
-            export_json_path = args[arg_i];
+            export_json_path = optionValue(args, &arg_i, arg, "a file path");
         } else if (std.mem.eql(u8, arg, "--list-darwin-events")) {
             switch (native_os) {
                 .macos => {
@@ -198,6 +194,24 @@ pub fn main(init: std.process.Init.Minimal) !void {
             std.debug.print("unrecognized argument: '{s}'\n{s}", .{ arg, usage_text });
             std.process.exit(1);
         }
+    }
+
+    // Resolve the run-count options.
+    if (runs) |count| {
+        if (min_runs != null or max_runs != null) {
+            std.debug.print("--runs cannot be combined with --min-runs or --max-runs\n", .{});
+            std.process.exit(1);
+        }
+        if (count == 0) {
+            std.debug.print("--runs must be at least 1\n", .{});
+            std.process.exit(1);
+        }
+    }
+    const min_samples: u64 = min_runs orelse 3;
+    const run_capacity: u64 = runs orelse max_runs orelse MAX_SAMPLES;
+    if (runs == null and (min_samples == 0 or run_capacity == 0 or min_samples > run_capacity)) {
+        std.debug.print("invalid run bounds: --min-runs {d}, --max-runs {d}\n", .{ min_samples, run_capacity });
+        std.process.exit(1);
     }
 
     if (commands.items.len == 0) {
@@ -225,26 +239,63 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var perf: Perf = try .init(gpa, io, environ_map);
     defer perf.deinit();
 
-    var samples_buf: [MAX_SAMPLES]Sample = undefined;
+    const samples_buf = try arena.alloc(Sample, std.math.cast(usize, run_capacity) orelse {
+        std.debug.print("too many runs: {d}\n", .{run_capacity});
+        std.process.exit(1);
+    });
 
     for (commands.items, 1..) |*command, command_n| {
-        const max_prog_name_len = 50;
-        const prog_name = blk: {
-            if (command.raw_cmd.len > max_prog_name_len) {
-                break :blk try std.fmt.allocPrint(arena, "'{s}...'", .{command.raw_cmd[0 .. max_prog_name_len - 3]});
-            }
-            break :blk try std.fmt.allocPrint(arena, "'{s}'", .{command.raw_cmd});
-        };
-        _ = prog_name;
+        // Warmup runs are measured but discarded; they only warm caches.
+        if (warmup_runs > 0) {
+            if (terminal.mode != .no_color) bar.estimate = warmup_runs;
+            var warmup_i: u64 = 0;
+            while (warmup_i < warmup_runs) : (warmup_i += 1) {
+                if (terminal.mode != .no_color) try bar.render(io);
 
-        const min_samples = 3;
+                var stderr_buffer: [4096]u8 = undefined;
+                var w = std.Io.Writer.fixed(&stderr_buffer);
+                var discarded: ?usize = null;
+                const term = try perf.measure(command.argv, &w, &discarded);
+
+                switch (term) {
+                    .exited => |code| {
+                        if (code != 0 and !allow_failures) {
+                            if (terminal.mode != .no_color) bar.clear(io) catch {};
+                            std.debug.print("\nerror: Warmup command '{s}' failed with exit code {d}:\n{s}", .{
+                                command.raw_cmd,
+                                code,
+                                w.buffered(),
+                            });
+                            perf.deinit();
+                            std.process.exit(1);
+                        }
+                    },
+                    else => {
+                        std.debug.print("error: Warmup command '{s}' terminated unexpectedly\n", .{command.raw_cmd});
+                        perf.deinit();
+                        std.process.exit(1);
+                    },
+                }
+
+                if (terminal.mode != .no_color) bar.current += 1;
+            }
+            if (terminal.mode != .no_color) {
+                try bar.clear(io);
+                bar.current = 0;
+                bar.estimate = 1;
+            }
+        }
 
         const first_start = std.Io.Timestamp.now(io, .awake);
         var sample_index: usize = 0;
-        while ((sample_index < min_samples or
-            first_start.untilNow(io, .awake).toNanoseconds() < max_nano_seconds) and
-            sample_index < samples_buf.len) : (sample_index += 1)
-        {
+        while (needsMoreSamples(
+            runs,
+            sample_index,
+            min_samples,
+            samples_buf.len,
+            @intCast(first_start.untilNow(io, .awake).toNanoseconds()),
+            max_nano_seconds,
+        )) : (sample_index += 1) {
             if (terminal.mode != .no_color) try bar.render(io);
 
             var stderr_buffer: [4096]u8 = undefined;
@@ -298,14 +349,16 @@ pub fn main(init: std.process.Init.Minimal) !void {
             samples_buf[sample_index] = perf.sample;
 
             if (terminal.mode != .no_color) {
-                bar.estimate = est_total: {
+                bar.estimate = if (runs) |count|
+                    count
+                else est_total: {
                     const cur_samples: u64 = sample_index + 1;
                     const ns_per_sample: u64 = @intCast(@divTrunc((first_start.untilNow(io, .awake).toNanoseconds()), cur_samples));
                     const estimate = if (ns_per_sample == 0)
-                        MAX_SAMPLES
+                        run_capacity
                     else
                         std.math.divCeil(u64, max_nano_seconds, ns_per_sample) catch unreachable;
-                    break :est_total @intCast(@min(MAX_SAMPLES, @max(cur_samples, estimate, min_samples)));
+                    break :est_total @min(run_capacity, @max(cur_samples, estimate, min_samples));
                 };
                 bar.current += 1;
             }
@@ -410,6 +463,48 @@ pub fn main(init: std.process.Init.Minimal) !void {
 fn parseCmd(arena: std.mem.Allocator, list: *std.ArrayList([]const u8), cmd: []const u8) !void {
     var it = std.mem.tokenizeScalar(u8, cmd, ' ');
     while (it.next()) |s| try list.append(arena, s);
+}
+
+/// Consumes and returns the value of option `arg`, exiting with a usage
+/// error if it is missing.
+fn optionValue(args: []const []const u8, arg_i: *usize, arg: []const u8, what: []const u8) []const u8 {
+    arg_i.* += 1;
+    if (arg_i.* >= args.len) {
+        std.debug.print("'{s}' requires {s}.\n{s}", .{ arg, what, usage_text });
+        std.process.exit(1);
+    }
+    return args[arg_i.*];
+}
+
+/// Parses a decimal count for option `arg`, exiting with a message on failure.
+fn parseCount(arg: []const u8, value: []const u8) u64 {
+    return std.fmt.parseInt(u64, value, 10) catch |err| {
+        std.debug.print("unable to parse {s} argument '{s}': {s}\n", .{ arg, value, @errorName(err) });
+        std.process.exit(1);
+    };
+}
+
+/// Whether another sample is needed. In `--runs` mode exactly that many
+/// samples are taken; otherwise sampling stops after `min_runs` once `max_ns`
+/// has elapsed, and never exceeds `capacity`.
+fn needsMoreSamples(runs: ?u64, done: usize, min_runs: u64, capacity: usize, elapsed_ns: u64, max_ns: u64) bool {
+    if (done >= capacity) return false;
+    if (runs != null) return true;
+    return done < min_runs or elapsed_ns < max_ns;
+}
+
+test "needsMoreSamples honours runs, duration and bounds" {
+    // Exact run count.
+    try std.testing.expect(needsMoreSamples(5, 0, 3, 5, 0, 1000));
+    try std.testing.expect(needsMoreSamples(5, 4, 3, 5, 0, 1000));
+    try std.testing.expect(!needsMoreSamples(5, 5, 3, 5, 0, 1000));
+    // Duration mode takes at least min_runs.
+    try std.testing.expect(needsMoreSamples(null, 2, 3, 100, 0, 1000));
+    try std.testing.expect(needsMoreSamples(null, 3, 3, 100, 999, 1000));
+    try std.testing.expect(!needsMoreSamples(null, 3, 3, 100, 1000, 1000));
+    // Duration mode is capped by capacity.
+    try std.testing.expect(!needsMoreSamples(null, 99, 3, 100, 1000, 1000));
+    try std.testing.expect(!needsMoreSamples(null, 100, 3, 100, 0, 1000));
 }
 
 pub const Measurement = struct {

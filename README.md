@@ -20,6 +20,10 @@ Compares the performance of the provided commands.
 
 Options:
  -d, --duration <ms>    (default: 5000) how long to repeatedly sample each command
+ -r, --runs <n>         run each command exactly n times (disables duration-based sampling)
+ --min-runs <n>         (default: 3) minimum samples per command
+ --max-runs <n>         (default: 10000) maximum samples per command
+ -w, --warmup <n>       (default: 0) unmeasured runs before sampling (e.g. to warm caches)
  --color <when>         (default: auto) color output mode
                             available options: 'auto', 'never', 'ansi'
  -f, --allow-failures   (default: false) compare performance if a non-zero exit code is returned
