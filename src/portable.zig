@@ -1,15 +1,24 @@
 //! Fallback backend for platforms without hardware-counter support
-//! (Windows, BSDs, ...). It reports wall-clock time and peak memory through
-//! the portable process APIs; hardware counters need a kernel driver or ETW,
-//! so they are declared unsupported and hidden from the report.
+//! (Windows, BSDs, ...). It reports wall-clock time, CPU time and peak memory
+//! through the portable process APIs; hardware counters need a kernel driver
+//! or ETW, so they are declared unsupported and hidden from the report.
 const std = @import("std");
-const Sample = @import("main.zig").Sample;
+const builtin = @import("builtin");
+const main = @import("main.zig");
+const Sample = main.Sample;
 
-/// Hardware counters are only available on Linux and macOS.
+/// Hardware counters are only available on Linux and macOS. CPU times come
+/// from rusage, which Windows does not provide (it reports memory counters).
 pub fn supports(comptime metric: []const u8) bool {
-    const supported = [_][]const u8{ "wall_time", "peak_rss" };
-    inline for (supported) |name| {
+    const always = [_][]const u8{ "wall_time", "peak_rss" };
+    inline for (always) |name| {
         if (comptime std.mem.eql(u8, name, metric)) return true;
+    }
+    if (comptime builtin.os.tag != .windows) {
+        const cpu = [_][]const u8{ "user_time", "system_time", "cpu_time" };
+        inline for (cpu) |name| {
+            if (comptime std.mem.eql(u8, name, metric)) return true;
+        }
     }
     return false;
 }
@@ -59,8 +68,18 @@ pub const Perf = struct {
         };
         const duration = start.untilNow(perf.io, .awake);
 
+        const cpu: main.CpuTimes = if (comptime builtin.os.tag == .windows)
+            .{ .user = 0, .system = 0, .total = 0 }
+        else if (child.resource_usage_statistics.rusage) |ru|
+            main.cpuTimes(ru)
+        else
+            .{ .user = 0, .system = 0, .total = 0 };
+
         perf.sample = .{
             .wall_time = @intCast(duration.toNanoseconds()),
+            .user_time = cpu.user,
+            .system_time = cpu.system,
+            .cpu_time = cpu.total,
             .peak_rss = child.resource_usage_statistics.getMaxRss() orelse 0,
             .cpu_cycles = 0,
             .instructions = 0,
@@ -73,9 +92,17 @@ pub const Perf = struct {
     }
 };
 
-test "supports only wall time and peak memory" {
+test "supports wall time and peak memory everywhere, CPU times only on POSIX" {
     try std.testing.expect(supports("wall_time"));
     try std.testing.expect(supports("peak_rss"));
+    if (builtin.os.tag == .windows) {
+        try std.testing.expect(!supports("user_time"));
+        try std.testing.expect(!supports("cpu_time"));
+    } else {
+        try std.testing.expect(supports("user_time"));
+        try std.testing.expect(supports("system_time"));
+        try std.testing.expect(supports("cpu_time"));
+    }
     try std.testing.expect(!supports("cpu_cycles"));
     try std.testing.expect(!supports("instructions"));
     try std.testing.expect(!supports("cache_references"));

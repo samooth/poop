@@ -137,6 +137,9 @@ fn testMeasurement(unit: Measurement.Unit) Measurement {
 fn testSample(wall_time: u64) Sample {
     return .{
         .wall_time = wall_time,
+        .user_time = 8,
+        .system_time = 9,
+        .cpu_time = 17,
         .cpu_cycles = 2,
         .instructions = 3,
         .cache_references = 4,
@@ -155,6 +158,9 @@ fn testCommand() Command {
         .argv = &test_argv,
         .measurements = .{
             .wall_time = testMeasurement(.nanoseconds),
+            .user_time = testMeasurement(.nanoseconds),
+            .system_time = testMeasurement(.nanoseconds),
+            .cpu_time = testMeasurement(.nanoseconds),
             .peak_rss = testMeasurement(.bytes),
             .cpu_cycles = testMeasurement(.count),
             .instructions = testMeasurement(.count),

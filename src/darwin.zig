@@ -7,7 +7,8 @@
 const std = @import("std");
 const kperf = @import("darwin/kperf.zig");
 const posix_spawn = @import("darwin/posix_spawn.zig");
-const Sample = @import("main.zig").Sample;
+const main = @import("main.zig");
+const Sample = main.Sample;
 
 const Error = kperf.Error;
 
@@ -405,8 +406,13 @@ pub const Perf = struct {
             }
         }
 
+        const cpu = main.cpuTimes(rusage);
+
         perf.sample = .{
             .wall_time = @intCast(duration.toNanoseconds()),
+            .user_time = cpu.user,
+            .system_time = cpu.system,
+            .cpu_time = cpu.total,
             .peak_rss = @intCast(rusage.maxrss),
             .cpu_cycles = total_counters[perf.counter_map[0]],
             .instructions = total_counters[perf.counter_map[1]],

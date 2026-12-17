@@ -2,7 +2,8 @@ const std = @import("std");
 const assert = std.debug.assert;
 const fd_t = std.posix.fd_t;
 const PERF = std.os.linux.PERF;
-const Sample = @import("main.zig").Sample;
+const main = @import("main.zig");
+const Sample = main.Sample;
 
 const PerfMeasurement = struct {
     name: []const u8,
@@ -123,8 +124,16 @@ pub const Perf = struct {
         };
         const duration = start.untilNow(perf.io, .awake);
 
+        const cpu: main.CpuTimes = if (child.resource_usage_statistics.rusage) |ru|
+            main.cpuTimes(ru)
+        else
+            .{ .user = 0, .system = 0, .total = 0 };
+
         perf.sample = .{
             .wall_time = @intCast(duration.toNanoseconds()),
+            .user_time = cpu.user,
+            .system_time = cpu.system,
+            .cpu_time = cpu.total,
             .peak_rss = child.resource_usage_statistics.getMaxRss() orelse 0,
             .cpu_cycles = try readPerfFd(perf_fds[0]),
             .instructions = try readPerfFd(perf_fds[1]),

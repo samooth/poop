@@ -38,6 +38,9 @@ pub const Command = struct {
 
     pub const Measurements = struct {
         wall_time: Measurement,
+        user_time: Measurement,
+        system_time: Measurement,
+        cpu_time: Measurement,
         peak_rss: Measurement,
         cpu_cycles: Measurement,
         instructions: Measurement,
@@ -49,6 +52,9 @@ pub const Command = struct {
 
 pub const Sample = struct {
     wall_time: u64,
+    user_time: u64,
+    system_time: u64,
+    cpu_time: u64,
     cpu_cycles: u64,
     instructions: u64,
     cache_references: u64,
@@ -84,6 +90,40 @@ pub inline fn structFieldNames(comptime T: type) []const [:0]const u8 {
             break :blk names[0..];
         };
     }
+}
+
+/// The unit of metric `field_name`.
+fn unitFor(comptime field_name: []const u8) Measurement.Unit {
+    if (comptime std.mem.eql(u8, field_name, "wall_time") or
+        std.mem.eql(u8, field_name, "user_time") or
+        std.mem.eql(u8, field_name, "system_time") or
+        std.mem.eql(u8, field_name, "cpu_time"))
+    {
+        return .nanoseconds;
+    }
+    if (comptime std.mem.eql(u8, field_name, "peak_rss")) return .bytes;
+    return .count;
+}
+
+pub const CpuTimes = struct {
+    user: u64,
+    system: u64,
+    total: u64,
+};
+
+/// Extracts user, system and total CPU time from a wait4/rusage result.
+/// Takes `anytype` because the rusage type differs per platform; only
+/// POSIX backends call it.
+pub fn cpuTimes(rusage: anytype) CpuTimes {
+    const user = timevalToNanoseconds(rusage.utime);
+    const system = timevalToNanoseconds(rusage.stime);
+    return .{ .user = user, .system = system, .total = user + system };
+}
+
+fn timevalToNanoseconds(tv: anytype) u64 {
+    const sec: u64 = @intCast(tv.sec);
+    const usec: u64 = @intCast(tv.usec);
+    return sec * std.time.ns_per_s + usec * std.time.ns_per_us;
 }
 
 const ColorMode = enum {
@@ -373,13 +413,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         command.samples = try arena.dupe(Sample, all_samples);
 
         inline for (structFieldNames(Sample)) |field_name| {
-            const unit = if (comptime std.mem.eql(u8, field_name, "wall_time"))
-                .nanoseconds
-            else if (comptime std.mem.eql(u8, field_name, "peak_rss"))
-                .bytes
-            else
-                .count;
-            @field(command.measurements, field_name) = Measurement.compute(all_samples, field_name, unit);
+            @field(command.measurements, field_name) = Measurement.compute(all_samples, field_name, unitFor(field_name));
         }
         command.sample_count = all_samples.len;
 
@@ -833,6 +867,9 @@ test {
 fn testSample(wall_time: u64) Sample {
     return .{
         .wall_time = wall_time,
+        .user_time = 0,
+        .system_time = 0,
+        .cpu_time = 0,
         .cpu_cycles = 0,
         .instructions = 0,
         .cache_references = 0,
@@ -840,6 +877,16 @@ fn testSample(wall_time: u64) Sample {
         .branch_misses = 0,
         .peak_rss = 0,
     };
+}
+
+test "cpuTimes converts rusage timevals to nanoseconds" {
+    const times = cpuTimes(.{
+        .utime = .{ .sec = 1, .usec = 500_000 },
+        .stime = .{ .sec = 0, .usec = 250_000 },
+    });
+    try std.testing.expectEqual(@as(u64, 1_500_000_000), times.user);
+    try std.testing.expectEqual(@as(u64, 250_000_000), times.system);
+    try std.testing.expectEqual(@as(u64, 1_750_000_000), times.total);
 }
 
 fn expectArgv(expected: []const []const u8, actual: []const []const u8) !void {
@@ -870,7 +917,7 @@ test "parseCmd yields nothing for an empty command" {
 
 test "structFieldNames lists every struct field" {
     const names = structFieldNames(Sample);
-    try std.testing.expectEqual(@as(usize, 7), names.len);
+    try std.testing.expectEqual(@as(usize, 10), names.len);
     try std.testing.expectEqualStrings("wall_time", names[0]);
     inline for (names) |name| try std.testing.expect(@hasField(Sample, name));
 }

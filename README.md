@@ -63,7 +63,8 @@ commands survive a later failure.
       },
       "samples": [
         {
-          "wall_time": 1200000, "cpu_cycles": 100, "instructions": 50,
+          "wall_time": 1200000, "user_time": 900000, "system_time": 200000,
+          "cpu_time": 1100000, "cpu_cycles": 100, "instructions": 50,
           "cache_references": 10, "cache_misses": 2, "branch_misses": 1,
           "peak_rss": 4096
         }
@@ -74,7 +75,7 @@ commands survive a later failure.
 ```
 
 `measurements` holds the summary statistics per metric (the example omits the
-other six entries for brevity) and states each unit. Metrics the platform cannot
+other nine entries for brevity) and states each unit. Metrics the platform cannot
 measure are omitted. Raw `samples` keep their run order and use base units:
 `wall_time` in nanoseconds, `peak_rss` in bytes and the rest are event counts.
 
@@ -121,7 +122,8 @@ Poop (so far) is brand new, whereas
 [Hyperfine](https://github.com/sharkdp/hyperfine) is a mature project with more
 configuration options and generally more polish.
 
-Poop reports peak memory usage as well as 5 hardware counters per run.
+Poop reports wall-clock and CPU time (user/system), peak memory usage and 5
+hardware counters per run.
 Hyperfine 2.0 also supports hardware counters, but only on Linux (and just
 cycles and instructions on macOS), whereas poop reads them through
 `perf_event_open` on Linux and kperf/kperfdata on macOS.
