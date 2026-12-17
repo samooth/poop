@@ -1,0 +1,3 @@
+# Keep LF everywhere: Windows checkouts would otherwise get CRLF and
+# `zig fmt --check` would fail on them.
+*.zig text eol=lf
