@@ -1004,6 +1004,8 @@ fn printUnit(w: anytype, x: f64, unit: Measurement.Unit, std_dev: f64, color_ena
 pub fn getStatScore95(df: ?u64) f64 {
     if (df) |dff| {
         const dfv: usize = @intCast(dff);
+        // A single sample per command leaves no variance estimate.
+        if (dfv == 0) return 1.96;
         if (dfv <= 30) {
             return t_table95_1to30[dfv - 1];
         } else if (dfv <= 120) {
@@ -1222,6 +1224,7 @@ test "Measurement.compute handles a single sample" {
 }
 
 test "getStatScore95 uses the t table for small df and Z beyond it" {
+    try std.testing.expectEqual(@as(f64, 1.96), getStatScore95(0));
     try std.testing.expectEqual(@as(f64, 12.706), getStatScore95(1));
     try std.testing.expectEqual(@as(f64, 2.048), getStatScore95(28));
     try std.testing.expectEqual(@as(f64, 2.045), getStatScore95(29));
