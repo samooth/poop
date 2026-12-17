@@ -38,6 +38,45 @@ However, to minimise the fallout of running your commands with `sudo`, `poop` wi
 uid/gid to your user's so that a measured command such as `zig build-exe hello.zig` produces artifacts as your user
 and not as root.
 
+## JSON export
+
+`--export-json <path>` writes the results of every finished benchmark to a JSON
+document. The file is rewritten after each benchmark, so the results of earlier
+commands survive a later failure.
+
+```json
+{
+  "results": [
+    {
+      "command": "zig build-exe hello.zig",
+      "argv": ["zig", "build-exe", "hello.zig"],
+      "sample_count": 123,
+      "measurements": {
+        "wall_time": {
+          "unit": "nanoseconds",
+          "mean": 1234567.8, "std_dev": 34567.8,
+          "min": 1200000, "q1": 1220000, "median": 1230000,
+          "q3": 1240000, "max": 1300000,
+          "outliers": 1, "sample_count": 123
+        }
+      },
+      "samples": [
+        {
+          "wall_time": 1200000, "cpu_cycles": 100, "instructions": 50,
+          "cache_references": 10, "cache_misses": 2, "branch_misses": 1,
+          "peak_rss": 4096
+        }
+      ]
+    }
+  ]
+}
+```
+
+`measurements` holds the summary statistics per metric (the example omits the
+other six entries for brevity) and states each unit. Raw `samples` keep their
+run order and use base units: `wall_time` in nanoseconds, `peak_rss` in bytes
+and the rest are event counts.
+
 ## Building from Source
 
 Tested with [Zig](https://ziglang.org/) `0.16.0` and `0.17.0`.
@@ -53,18 +92,19 @@ Poop (so far) is brand new, whereas
 [Hyperfine](https://github.com/sharkdp/hyperfine) is a mature project with more
 configuration options and generally more polish.
 
-However, poop does report peak memory usage as well as 5 other hardware
-counters, which I personally find useful when doing performance testing. Hey,
-maybe it will inspire the Hyperfine maintainers to add the extra data points!
+Poop reports peak memory usage as well as 5 hardware counters per run.
+Hyperfine 2.0 also supports hardware counters, but only on Linux (and just
+cycles and instructions on macOS), whereas poop reads them through
+`perf_event_open` on Linux and kperf/kperfdata on macOS.
 
 Poop does not support running the commands in a shell. This has the upside of
 not including shell spawning noise in the data points collected, and the
-downside of not supporting strings inside the commands. Hyperfine by default
-runs the commands in a shell, with command line options to disable this.
+downside of not supporting shell syntax inside the commands. Hyperfine runs
+commands directly by default too, with an option (`-S`) to enable a shell.
 
 Poop treats the first command as a reference and the subsequent ones relative
-to it, giving the user the choice of the meaning of the coloring of the deltas.
-Hyperfine by default prints the wall-clock-fastest command first, with a command
-line option to select a different reference command explicitly.
+to it, and estimates a 95% confidence interval for each delta, marking only the
+statistically significant changes. Hyperfine also uses the first command as the
+reference, but reports plain percentage changes without a confidence interval.
 
 While Hyperfine is cross-platform, Poop supports Linux and macOS only.
