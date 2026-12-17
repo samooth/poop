@@ -30,6 +30,8 @@ const usage_text =
     \\ -f, --allow-failures   (default: false) compare performance if a non-zero exit code is returned
     \\ -i, --ignore-failure[=codes]
     \\                        like -f, or only ignore the comma-separated exit codes
+    \\ -n, --command-name <name>
+    \\                        label for the commands (once for all, or once per command)
     \\ --export-json <path>   write results as JSON to <path> (rewritten after each benchmark)
     \\ --setup <cmd>          run cmd once before the runs of each command
     \\ --prepare <cmd>        run cmd before every (warmup and measured) execution
@@ -119,6 +121,8 @@ const Backend = union(enum) {
 
 pub const Command = struct {
     raw_cmd: []const u8,
+    /// Optional label from --command-name, shown instead of the command line.
+    name: ?[]const u8 = null,
     argv: []const []const u8,
     measurements: Measurements,
     sample_count: usize,
@@ -241,6 +245,27 @@ const FailurePolicy = struct {
     }
 };
 
+/// A command as given on the CLI, before parameter expansion.
+const CommandTemplate = struct {
+    raw: []const u8,
+    name: ?[]const u8 = null,
+};
+
+/// Applies `names` to `templates`: a single name labels every command,
+/// otherwise there must be exactly one name per command.
+fn applyCommandNames(templates: []CommandTemplate, names: []const []const u8) !void {
+    switch (names.len) {
+        0 => return,
+        1 => {
+            for (templates) |*template| template.name = names[0];
+        },
+        else => {
+            if (names.len != templates.len) return error.CommandNameCountMismatch;
+            for (templates, names) |*template, name| template.name = name;
+        },
+    }
+}
+
 /// Commands run around the benchmarked command, through a shell.
 const Hooks = struct {
     /// Once before the runs of each command.
@@ -287,14 +312,15 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var parameters: std.ArrayList(param.Parameter) = .empty;
     var parameter_step: f64 = 1;
     var parameter_step_text: ?[]const u8 = null;
-    var command_templates: std.ArrayList([]const u8) = .empty;
+    var command_templates: std.ArrayList(CommandTemplate) = .empty;
+    var command_names: std.ArrayList([]const u8) = .empty;
 
     var arg_i: usize = 1;
     while (arg_i < args.len) : (arg_i += 1) {
         const arg = args[arg_i];
         const option = splitOption(arg);
         if (!std.mem.startsWith(u8, option.name, "-")) {
-            try command_templates.append(arena, arg);
+            try command_templates.append(arena, .{ .raw = arg });
         } else if (std.mem.eql(u8, option.name, "-h") or std.mem.eql(u8, option.name, "--help")) {
             try stdout_w.writeAll(usage_text);
             try stdout_w.flush();
@@ -370,6 +396,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
             } else {
                 failure_policy.ignore_all = true;
             }
+        } else if (std.mem.eql(u8, option.name, "-n") or std.mem.eql(u8, option.name, "--command-name")) {
+            try command_names.append(arena, optionValue(args, &arg_i, option.name, option.inline_value, "a name"));
         } else if (std.mem.eql(u8, option.name, "--export-json")) {
             export_json_path = optionValue(args, &arg_i, option.name, option.inline_value, "a file path");
         } else if (std.mem.eql(u8, option.name, "--setup")) {
@@ -443,9 +471,17 @@ pub fn main(init: std.process.Init.Minimal) !void {
         }
     }
 
+    applyCommandNames(command_templates.items, command_names.items) catch {
+        std.debug.print("--command-name must be given once or once per command ({d} names for {d} commands)\n", .{
+            command_names.items.len,
+            command_templates.items.len,
+        });
+        std.process.exit(1);
+    };
+
     for (try param.combinations(arena, parameters.items, parameter_step)) |combination| {
         for (command_templates.items) |template| {
-            const raw_cmd = try param.substitute(arena, template, combination);
+            const raw_cmd = try param.substitute(arena, template.raw, combination);
             var cmd_argv: std.ArrayList([]const u8) = .empty;
             parseCmd(arena, &cmd_argv, raw_cmd) catch |err| {
                 std.debug.print("invalid command '{s}': {s}\n", .{ raw_cmd, @errorName(err) });
@@ -457,6 +493,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             }
             try commands.append(arena, .{
                 .raw_cmd = raw_cmd,
+                .name = if (template.name) |base| try param.label(arena, base, combination) else null,
                 .argv = try cmd_argv.toOwnedSlice(arena),
                 .measurements = undefined,
                 .sample_count = undefined,
@@ -644,7 +681,11 @@ pub fn main(init: std.process.Init.Minimal) !void {
             try stdout_w.print(" ({d} runs)", .{command.sample_count});
             try terminal.setColor(.reset);
             try stdout_w.writeAll(":");
-            for (command.argv) |arg| try stdout_w.print(" {s}", .{arg});
+            if (command.name) |name| {
+                try stdout_w.print(" {s}", .{name});
+            } else {
+                for (command.argv) |arg| try stdout_w.print(" {s}", .{arg});
+            }
             try stdout_w.writeAll("\n");
 
             try terminal.setColor(.bold);
@@ -799,6 +840,22 @@ fn optionValue(
         std.process.exit(1);
     }
     return args[arg_i.*];
+}
+
+test "applyCommandNames accepts one name for all or one per command" {
+    var templates = [_]CommandTemplate{ .{ .raw = "a" }, .{ .raw = "b" } };
+    try applyCommandNames(&templates, &.{});
+    try std.testing.expectEqual(@as(?[]const u8, null), templates[0].name);
+
+    try applyCommandNames(&templates, &.{"all"});
+    try std.testing.expectEqualStrings("all", templates[0].name.?);
+    try std.testing.expectEqualStrings("all", templates[1].name.?);
+
+    try applyCommandNames(&templates, &.{ "first", "second" });
+    try std.testing.expectEqualStrings("first", templates[0].name.?);
+    try std.testing.expectEqualStrings("second", templates[1].name.?);
+
+    try std.testing.expectError(error.CommandNameCountMismatch, applyCommandNames(&templates, &.{ "one", "two", "three" }));
 }
 
 test "FailurePolicy ignores all or selected exit codes" {

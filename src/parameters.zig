@@ -91,6 +91,21 @@ fn replaceAll(arena: std.mem.Allocator, input: []const u8, needle: []const u8, r
     return output;
 }
 
+/// `base` suffixed with the parameter values, e.g. "name (x = 1, y = 2)";
+/// just `base` without parameters.
+pub fn label(arena: std.mem.Allocator, base: []const u8, combination: []const Value) ![]const u8 {
+    if (combination.len == 0) return base;
+
+    var suffix: std.ArrayList(u8) = .empty;
+    for (combination, 0..) |value, i| {
+        if (i != 0) try suffix.appendSlice(arena, ", ");
+        try suffix.appendSlice(arena, value.name);
+        try suffix.appendSlice(arena, " = ");
+        try suffix.appendSlice(arena, value.value);
+    }
+    return std.fmt.allocPrint(arena, "{s} ({s})", .{ base, suffix.items });
+}
+
 /// Number of digits after the decimal point of a CLI number like "0.25".
 pub fn decimalPlaces(text: []const u8) u8 {
     const dot = std.mem.indexOfScalar(u8, text, '.') orelse return 0;
@@ -164,6 +179,20 @@ test "substitute replaces every occurrence and keeps unknown placeholders" {
         "make -j 4 {unknown}",
         try substitute(arena, "make -j {threads} {unknown}", &combination),
     );
+}
+
+test "label appends the parameter values" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    try std.testing.expectEqualStrings("build", try label(arena, "build", &.{}));
+
+    const combination = [_]Value{
+        .{ .name = "x", .value = "1" },
+        .{ .name = "mode", .value = "fast" },
+    };
+    try std.testing.expectEqualStrings("build (x = 1, mode = fast)", try label(arena, "build", &combination));
 }
 
 test "decimalPlaces counts digits after the point" {
