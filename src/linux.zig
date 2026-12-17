@@ -28,11 +28,36 @@ const perf_measurements = [_]PerfMeasurement{
     .{ .name = "branch_misses", .config = 5 }, // PERF_COUNT_HW_BRANCH_MISSES
 };
 
-fn readPerfFd(fd: fd_t) !usize {
-    var result: usize = 0;
-    const n = try std.posix.read(fd, std.mem.asBytes(&result));
-    assert(n == @sizeOf(usize));
+/// `perf_event_attr.read_format` bits (PERF_FORMAT_* from the kernel ABI).
+const PERF_FORMAT_TOTAL_TIME_ENABLED: u64 = 1 << 0;
+const PERF_FORMAT_TOTAL_TIME_RUNNING: u64 = 1 << 1;
+
+/// A counter read with the PERF_FORMAT_TOTAL_TIME_* bits set: the raw count
+/// plus how long the event was enabled and how long it actually ran on the
+/// PMU. When more events are open than the PMU can hold, the kernel
+/// multiplexes them and `time_running < time_enabled`.
+const CounterReading = extern struct {
+    value: u64,
+    time_enabled: u64,
+    time_running: u64,
+};
+
+fn readPerfFd(fd: fd_t) !CounterReading {
+    var result: CounterReading = undefined;
+    const bytes = std.mem.asBytes(&result);
+    const n = try std.posix.read(fd, bytes);
+    assert(n == bytes.len);
     return result;
+}
+
+/// Scales a multiplexed counter to the time it was enabled:
+/// `value * enabled / running`, rounded down. Returns 0 if the event never
+/// ran and the raw value if it ran the whole time.
+fn scaleCount(reading: CounterReading) u64 {
+    if (reading.time_running == 0) return 0;
+    if (reading.time_running >= reading.time_enabled) return reading.value;
+    const scaled = @as(u128, reading.value) * reading.time_enabled / reading.time_running;
+    return @intCast(@min(scaled, std.math.maxInt(u64)));
 }
 
 /// Closes every open descriptor in `perf_fds` and marks it as closed.
@@ -58,6 +83,9 @@ fn openPerfFds() ![perf_measurements.len]fd_t {
         var attr: std.os.linux.perf_event_attr = .{
             .type = PERF.TYPE.HARDWARE,
             .config = measurement.config,
+            // Report how long each event was enabled and running so
+            // multiplexed counts can be scaled.
+            .read_format = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING,
             .flags = .{
                 .disabled = true,
                 .exclude_kernel = true,
@@ -72,6 +100,21 @@ fn openPerfFds() ![perf_measurements.len]fd_t {
         };
     }
     return perf_fds;
+}
+
+test "scaleCount compensates for multiplexing" {
+    // Ran the whole time: raw value.
+    try std.testing.expectEqual(@as(u64, 100), scaleCount(.{ .value = 100, .time_enabled = 50, .time_running = 50 }));
+    // Only ran half the time: double the count.
+    try std.testing.expectEqual(@as(u64, 200), scaleCount(.{ .value = 100, .time_enabled = 50, .time_running = 25 }));
+    // Never ran: no data.
+    try std.testing.expectEqual(@as(u64, 0), scaleCount(.{ .value = 0, .time_enabled = 50, .time_running = 0 }));
+    // Saturates instead of overflowing.
+    try std.testing.expectEqual(std.math.maxInt(u64), scaleCount(.{
+        .value = std.math.maxInt(u64),
+        .time_enabled = std.math.maxInt(u64),
+        .time_running = 1,
+    }));
 }
 
 pub const Perf = struct {
@@ -135,11 +178,11 @@ pub const Perf = struct {
             .system_time = cpu.system,
             .cpu_time = cpu.total,
             .peak_rss = child.resource_usage_statistics.getMaxRss() orelse 0,
-            .cpu_cycles = try readPerfFd(perf_fds[0]),
-            .instructions = try readPerfFd(perf_fds[1]),
-            .cache_references = try readPerfFd(perf_fds[2]),
-            .cache_misses = try readPerfFd(perf_fds[3]),
-            .branch_misses = try readPerfFd(perf_fds[4]),
+            .cpu_cycles = scaleCount(try readPerfFd(perf_fds[0])),
+            .instructions = scaleCount(try readPerfFd(perf_fds[1])),
+            .cache_references = scaleCount(try readPerfFd(perf_fds[2])),
+            .cache_misses = scaleCount(try readPerfFd(perf_fds[3])),
+            .branch_misses = scaleCount(try readPerfFd(perf_fds[4])),
         };
 
         return term;
