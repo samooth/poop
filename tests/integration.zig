@@ -143,4 +143,5 @@ test "--allow-failures keeps benchmarking failing commands" {
 
     const result = try run(arena, &.{ "--debug-mode", "-f", "--runs", "2", "--color", "never", "exit 3" });
     try result.expectExit(0);
+    try std.testing.expect(std.mem.indexOf(u8, result.stderr, "exited non-zero and were ignored") != null);
 }

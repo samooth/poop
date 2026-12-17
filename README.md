@@ -96,6 +96,13 @@ other nine entries for brevity) and states each unit. Metrics the platform canno
 measure are omitted. Raw `samples` keep their run order and use base units:
 `wall_time` in nanoseconds, `peak_rss` in bytes and the rest are event counts.
 
+## Warnings
+
+After each benchmark, poop may print hints to stderr: when the first run looks
+like a cold-start outlier, when the command takes under 5 ms (process startup
+dominates the measurement), or when runs exited non-zero and were ignored with
+`-f`/`-i`.
+
 ## Parameter sweeps
 
 `-P`/`--parameter-scan <var> <min> <max>` (with `-D <step>`) and

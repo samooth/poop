@@ -126,7 +126,9 @@ pub const Command = struct {
     argv: []const []const u8,
     measurements: Measurements,
     sample_count: usize,
-    /// Raw samples in run order, kept for the JSON export.
+    /// Runs that exited non-zero but were ignored by -f/-i.
+    failed_runs: usize = 0,
+    /// Raw samples in run order, kept for the JSON export and warnings.
     samples: []const Sample = &.{},
 
     pub const Measurements = struct {
@@ -263,6 +265,57 @@ fn applyCommandNames(templates: []CommandTemplate, names: []const []const u8) !v
             if (names.len != templates.len) return error.CommandNameCountMismatch;
             for (templates, names) |*template, name| template.name = name;
         },
+    }
+}
+
+/// Modified Z-score above which the first run is reported as an outlier
+/// (Iglewicz and Hoaglin recommend 3.5).
+const outlier_z_threshold: f64 = 3.5;
+
+/// Below this, process startup dominates the measurement.
+const fast_command_ns: u64 = 5 * std.time.ns_per_ms;
+
+/// Modified Z-score of `values[0]` within `values`: |x0 - median| / MAD.
+/// Returns 0 for fewer than 3 values or when x0 equals the median, and
+/// infinity when the MAD is 0 but x0 differs from the median.
+fn firstValueModifiedZScore(arena: std.mem.Allocator, values: []const f64) !f64 {
+    if (values.len < 3) return 0;
+
+    const sorted = try arena.dupe(f64, values);
+    std.mem.sort(f64, sorted, {}, std.sort.asc(f64));
+    const median = sorted[sorted.len / 2];
+
+    const deviations = try arena.alloc(f64, values.len);
+    for (values, deviations) |value, *deviation| deviation.* = @abs(value - median);
+    std.mem.sort(f64, deviations, {}, std.sort.asc(f64));
+    const mad = deviations[deviations.len / 2];
+
+    if (mad == 0) return if (values[0] == median) 0 else std.math.inf(f64);
+    return @abs(values[0] - median) / mad;
+}
+
+/// Prints hints about suspicious measurements to stderr.
+fn printWarnings(arena: std.mem.Allocator, command: Command) !void {
+    var warnings: std.ArrayList([]const u8) = .empty;
+    defer warnings.deinit(arena);
+
+    if (command.samples.len >= 3) {
+        const wall_times = try arena.alloc(f64, command.samples.len);
+        for (command.samples, wall_times) |sample, *value| value.* = @floatFromInt(sample.wall_time);
+        if (try firstValueModifiedZScore(arena, wall_times) > outlier_z_threshold) {
+            try warnings.append(arena, "the first run looks like an outlier (cold start?); consider --warmup");
+        }
+    }
+    if (command.measurements.wall_time.mean < @as(f64, @floatFromInt(fast_command_ns))) {
+        try warnings.append(arena, "the command takes under 5 ms; process startup dominates the measurement");
+    }
+    if (command.failed_runs != 0) {
+        try warnings.append(arena, try std.fmt.allocPrint(arena, "{d} run(s) exited non-zero and were ignored", .{command.failed_runs}));
+    }
+
+    for (warnings.items, 0..) |warning, i| {
+        if (i == 0) std.debug.print("\n", .{});
+        std.debug.print("  Warning: {s}\n", .{warning});
     }
 }
 
@@ -602,6 +655,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
             switch (term) {
                 .exited => |code| {
+                    if (code != 0 and failure_policy.shouldIgnore(code)) command.failed_runs += 1;
                     if (code != 0 and !failure_policy.shouldIgnore(code)) {
                         if (terminal.mode != .no_color)
                             bar.clear(io) catch {};
@@ -740,6 +794,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
             try stdout_w.flush(); // 💩
         }
 
+        try printWarnings(arena, command.*);
+
         if (export_json_path) |path| {
             json_export.writeJsonFile(io, arena, path, commands.items[0..command_n]) catch |err| {
                 std.debug.print("error: unable to write JSON export to '{s}': {t}\n", .{ path, err });
@@ -840,6 +896,23 @@ fn optionValue(
         std.process.exit(1);
     }
     return args[arg_i.*];
+}
+
+test "firstValueModifiedZScore flags a deviating first run" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    // Too few samples to judge.
+    try std.testing.expectEqual(@as(f64, 0), try firstValueModifiedZScore(arena, &.{ 100, 1 }));
+    // Close to the median: not an outlier.
+    try std.testing.expectEqual(@as(f64, 2), try firstValueModifiedZScore(arena, &.{ 1, 2, 3, 4, 5 }));
+    // Cold start against a tight distribution (MAD 0): flagged.
+    try std.testing.expect(std.math.isInf(try firstValueModifiedZScore(arena, &.{ 100, 1, 1, 1, 1 })));
+    // Uniform first run with MAD 0: nothing to flag.
+    try std.testing.expectEqual(@as(f64, 0), try firstValueModifiedZScore(arena, &.{ 1, 1, 1, 1 }));
+    // Clearly far away with a non-zero MAD.
+    try std.testing.expect(try firstValueModifiedZScore(arena, &.{ 5.0, 1.0, 1.01, 0.99, 1.0 }) > outlier_z_threshold);
 }
 
 test "applyCommandNames accepts one name for all or one per command" {
