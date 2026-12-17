@@ -8,16 +8,35 @@ const Measurement = main.Measurement;
 const Sample = main.Sample;
 const structFieldNames = main.structFieldNames;
 
-/// Writes `commands` as JSON to `path`, truncating any previous contents.
-/// Called after each benchmark so earlier results survive a later failure.
-pub fn writeJsonFile(io: std.Io, gpa: std.mem.Allocator, path: []const u8, commands: []const Command) !void {
+/// Renders `commands` with `writeInto` and writes the result to `path`,
+/// truncating any previous contents. Called after each benchmark so earlier
+/// results survive a later failure.
+fn writeFile(
+    io: std.Io,
+    gpa: std.mem.Allocator,
+    path: []const u8,
+    commands: []const Command,
+    comptime writeInto: fn (*std.Io.Writer, []const Command) anyerror!void,
+) !void {
     var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();
-    try writeJson(&aw.writer, commands);
+    try writeInto(&aw.writer, commands);
 
     const file = try std.Io.Dir.cwd().createFile(io, path, .{});
     defer file.close(io);
     try file.writeStreamingAll(io, aw.written());
+}
+
+pub fn writeJsonFile(io: std.Io, gpa: std.mem.Allocator, path: []const u8, commands: []const Command) !void {
+    return writeFile(io, gpa, path, commands, writeJson);
+}
+
+pub fn writeCsvFile(io: std.Io, gpa: std.mem.Allocator, path: []const u8, commands: []const Command) !void {
+    return writeFile(io, gpa, path, commands, writeCsv);
+}
+
+pub fn writeMarkdownFile(io: std.Io, gpa: std.mem.Allocator, path: []const u8, commands: []const Command) !void {
+    return writeFile(io, gpa, path, commands, writeMarkdown);
 }
 
 /// Writes `commands` as a single JSON document with a top-level `results`
@@ -62,6 +81,104 @@ fn writeCommand(w: *std.Io.Writer, command: Command) !void {
         try writeSample(w, sample);
     }
     try w.writeAll("]}");
+}
+
+/// Writes a long-format CSV: one row per command and metric, in base units.
+/// The header is `command,metric,unit,mean,std_dev,min,q1,median,q3,max,
+/// outliers,sample_count`.
+pub fn writeCsv(w: *std.Io.Writer, commands: []const Command) !void {
+    try w.writeAll("command,metric,unit,mean,std_dev,min,q1,median,q3,max,outliers,sample_count\n");
+    for (commands) |command| {
+        inline for (structFieldNames(Command.Measurements)) |field_name| {
+            if (comptime platform.supports(field_name)) {
+                const m = @field(command.measurements, field_name);
+                try writeCsvString(w, command.raw_cmd);
+                try w.print(",{s},{s},", .{ field_name, @tagName(m.unit) });
+                try writeFloat(w, m.mean);
+                try w.writeByte(',');
+                try writeFloat(w, m.std_dev);
+                try w.print(",{d},{d},{d},{d},{d},{d},{d}\n", .{
+                    m.min, m.q1, m.median, m.q3, m.max, m.outlier_count, m.sample_count,
+                });
+            }
+        }
+    }
+}
+
+fn writeCsvString(w: *std.Io.Writer, s: []const u8) !void {
+    if (std.mem.indexOfAny(u8, s, ",\"\n\r") == null) return w.writeAll(s);
+    try w.writeByte('"');
+    for (s) |c| switch (c) {
+        '"' => try w.writeAll("\"\""),
+        else => try w.writeByte(c),
+    };
+    try w.writeByte('"');
+}
+
+/// Writes a Markdown table with the wall-clock statistics per command,
+/// relative to the first command.
+pub fn writeMarkdown(w: *std.Io.Writer, commands: []const Command) !void {
+    try w.writeAll("| Command | Mean | σ | Min | Max | Relative |\n");
+    try w.writeAll("|:--|--:|--:|--:|--:|--:|\n");
+
+    const first_mean = if (commands.len == 0) 0 else commands[0].measurements.wall_time.mean;
+    for (commands) |command| {
+        const m = command.measurements.wall_time;
+
+        try w.writeAll("| ");
+        try writeMarkdownCell(w, command.name orelse command.raw_cmd);
+
+        // One unit per row so the columns stay comparable.
+        const unit = timeUnit(m.mean);
+        try w.writeAll(" | ");
+        try writeTime(w, m.mean, unit);
+        try w.writeAll(" | ");
+        try writeTime(w, m.std_dev, unit);
+        try w.writeAll(" | ");
+        try writeTime(w, @floatFromInt(m.min), unit);
+        try w.writeAll(" | ");
+        try writeTime(w, @floatFromInt(m.max), unit);
+
+        try w.writeAll(" | ");
+        if (first_mean > 0) {
+            const change = (m.mean - first_mean) * 100 / first_mean;
+            try w.print("{s}{d:.1}%", .{ if (change < 0) "-" else "+", @abs(change) });
+        } else {
+            try w.writeAll("N/A");
+        }
+        try w.writeAll(" |\n");
+    }
+}
+
+fn writeMarkdownCell(w: *std.Io.Writer, s: []const u8) !void {
+    for (s) |c| switch (c) {
+        '|' => try w.writeAll("\\|"),
+        '\n', '\r' => try w.writeByte(' '),
+        else => try w.writeByte(c),
+    };
+}
+
+const TimeUnit = struct {
+    scale: f64,
+    symbol: []const u8,
+};
+
+/// The largest time unit not exceeding `value` nanoseconds.
+fn timeUnit(value: f64) TimeUnit {
+    const units = [_]TimeUnit{
+        .{ .scale = 1e9, .symbol = "s" },
+        .{ .scale = 1e6, .symbol = "ms" },
+        .{ .scale = 1e3, .symbol = "us" },
+        .{ .scale = 1, .symbol = "ns" },
+    };
+    for (units) |unit| {
+        if (value >= unit.scale) return unit;
+    }
+    return units[units.len - 1];
+}
+
+fn writeTime(w: *std.Io.Writer, ns: f64, unit: TimeUnit) !void {
+    try w.print("{d:.3} {s}", .{ ns / unit.scale, unit.symbol });
 }
 
 fn writeMeasurement(w: *std.Io.Writer, m: Measurement) !void {
@@ -193,6 +310,49 @@ test "writeJson documents commands, measurements and samples" {
     // but wall_time comes first and peak_rss last in the Sample declaration.
     try std.testing.expect(std.mem.indexOf(u8, json, "\"samples\":[{\"wall_time\":10,") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"peak_rss\":7},{\"wall_time\":20,") != null);
+}
+
+test "writeCsv writes one row per metric" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try writeCsv(&aw.writer, &.{testCommand()});
+    const csv = aw.written();
+
+    try std.testing.expect(std.mem.startsWith(
+        u8,
+        csv,
+        "command,metric,unit,mean,std_dev,min,q1,median,q3,max,outliers,sample_count\n",
+    ));
+    try std.testing.expect(std.mem.indexOf(u8, csv, "true,wall_time,nanoseconds,1.5,0.5,1,1,2,3,4,1,2\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, csv, "true,peak_rss,bytes,1.5,0.5,1,1,2,3,4,1,2\n") != null);
+}
+
+test "writeCsvString quotes separators and quotes" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try writeCsvString(&aw.writer, "plain");
+    try aw.writer.writeByte(',');
+    try writeCsvString(&aw.writer, "a,b\"c");
+    try std.testing.expectEqualStrings("plain,\"a,b\"\"c\"", aw.written());
+}
+
+test "writeMarkdown writes a table" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try writeMarkdown(&aw.writer, &.{testCommand()});
+
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        aw.written(),
+        "| true | 1.500 ns | 0.500 ns | 1.000 ns | 4.000 ns | +0.0% |",
+    ) != null);
+}
+
+test "writeMarkdownCell escapes pipes and newlines" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try writeMarkdownCell(&aw.writer, "a|b\nc");
+    try std.testing.expectEqualStrings("a\\|b c", aw.written());
 }
 
 test "writeString escapes JSON special characters" {

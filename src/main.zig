@@ -33,6 +33,9 @@ const usage_text =
     \\ -n, --command-name <name>
     \\                        label for the commands (once for all, or once per command)
     \\ --export-json <path>   write results as JSON to <path> (rewritten after each benchmark)
+    \\ --export-csv <path>    write one CSV row per command and metric
+    \\ --export-markdown <path>
+    \\                        write a Markdown table of wall-clock results
     \\ --setup <cmd>          run cmd once before the runs of each command
     \\ --prepare <cmd>        run cmd before every (warmup and measured) execution
     \\ --conclude <cmd>       run cmd after every (warmup and measured) execution
@@ -356,6 +359,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var color: ColorMode = .auto;
     var failure_policy: FailurePolicy = .{};
     var export_json_path: ?[]const u8 = null;
+    var export_csv_path: ?[]const u8 = null;
+    var export_markdown_path: ?[]const u8 = null;
     var runs: ?u64 = null;
     var min_runs: ?u64 = null;
     var max_runs: ?u64 = null;
@@ -453,6 +458,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
             try command_names.append(arena, optionValue(args, &arg_i, option.name, option.inline_value, "a name"));
         } else if (std.mem.eql(u8, option.name, "--export-json")) {
             export_json_path = optionValue(args, &arg_i, option.name, option.inline_value, "a file path");
+        } else if (std.mem.eql(u8, option.name, "--export-csv")) {
+            export_csv_path = optionValue(args, &arg_i, option.name, option.inline_value, "a file path");
+        } else if (std.mem.eql(u8, option.name, "--export-markdown")) {
+            export_markdown_path = optionValue(args, &arg_i, option.name, option.inline_value, "a file path");
         } else if (std.mem.eql(u8, option.name, "--setup")) {
             hooks.setup = optionValue(args, &arg_i, option.name, option.inline_value, "a command");
         } else if (std.mem.eql(u8, option.name, "--prepare")) {
@@ -797,10 +806,16 @@ pub fn main(init: std.process.Init.Minimal) !void {
         try printWarnings(arena, command.*);
 
         if (export_json_path) |path| {
-            json_export.writeJsonFile(io, arena, path, commands.items[0..command_n]) catch |err| {
-                std.debug.print("error: unable to write JSON export to '{s}': {t}\n", .{ path, err });
-                abortWithCleanup(io, hooks, &backend);
-            };
+            json_export.writeJsonFile(io, arena, path, commands.items[0..command_n]) catch |err|
+                exportFailed(io, hooks, &backend, path, err);
+        }
+        if (export_csv_path) |path| {
+            json_export.writeCsvFile(io, arena, path, commands.items[0..command_n]) catch |err|
+                exportFailed(io, hooks, &backend, path, err);
+        }
+        if (export_markdown_path) |path| {
+            json_export.writeMarkdownFile(io, arena, path, commands.items[0..command_n]) catch |err|
+                exportFailed(io, hooks, &backend, path, err);
         }
 
         cleanup_pending = false;
@@ -997,6 +1012,12 @@ fn runHook(io: std.Io, hook: ?[]const u8, kind: []const u8) !void {
 
 /// Runs the cleanup hook (best effort) and exits. `std.process.exit` skips
 /// defers, so cleanup must happen here on failure paths.
+/// Reports a failed export and exits after cleanup.
+fn exportFailed(io: std.Io, hooks: Hooks, backend: *Backend, path: []const u8, err: anyerror) noreturn {
+    std.debug.print("error: unable to write export to '{s}': {t}\n", .{ path, err });
+    abortWithCleanup(io, hooks, backend);
+}
+
 fn abortWithCleanup(io: std.Io, hooks: Hooks, backend: *Backend) noreturn {
     runHook(io, hooks.cleanup, "cleanup") catch {};
     backend.deinit();

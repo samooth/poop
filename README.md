@@ -39,6 +39,9 @@ Options:
  -n, --command-name <name>
                         label for the commands (once for all, or once per command)
  --export-json <path>   write results as JSON to <path> (rewritten after each benchmark)
+ --export-csv <path>    write one CSV row per command and metric
+ --export-markdown <path>
+                        write a Markdown table of wall-clock results
  --setup <cmd>          run cmd once before the runs of each command
  --prepare <cmd>        run cmd before every (warmup and measured) execution
  --conclude <cmd>       run cmd after every (warmup and measured) execution
@@ -95,6 +98,11 @@ commands survive a later failure.
 other nine entries for brevity) and states each unit. Metrics the platform cannot
 measure are omitted. Raw `samples` keep their run order and use base units:
 `wall_time` in nanoseconds, `peak_rss` in bytes and the rest are event counts.
+
+`--export-csv <path>` writes a long-format CSV (one row per command and metric,
+base units) and `--export-markdown <path>` a Markdown table with the wall-clock
+statistics relative to the first command. Both are rewritten after each
+benchmark, like the JSON export.
 
 ## Warnings
 
