@@ -87,6 +87,34 @@ zig build
 zig build test
 ```
 
+### Android
+
+Cross-compiling for Android needs the NDK, which provides bionic. Point Zig at
+it with a small libc description file. The API level in `crt_dir` must match the
+target (Zig defaults to 29; pass e.g. `-Dtarget=aarch64-linux-android.30` to
+change it):
+
+```sh
+NDK=/path/to/android-ndk
+ARCH=aarch64 # or x86_64
+API=29
+# darwin-x86_64 instead of linux-x86_64 on macOS hosts
+SR=$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot
+cat > android-libc.txt <<EOF
+include_dir=$SR/usr/include
+sys_include_dir=$SR/usr/include
+crt_dir=$SR/usr/lib/$ARCH-linux-android/$API
+msvc_lib_dir=
+kernel32_lib_dir=
+gcc_dir=$SR/usr/lib/$ARCH-linux-android/$API
+cc_dir=$SR/usr/lib/$ARCH-linux-android/$API
+darwin_sdk_dir=
+EOF
+zig build -Dtarget=$ARCH-linux-android --libc android-libc.txt
+```
+
+(`gcc_dir` is read by Zig 0.16, `cc_dir` by 0.17; each ignores the other's key.)
+
 ## Comparison with Hyperfine
 
 Poop (so far) is brand new, whereas

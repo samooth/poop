@@ -22,6 +22,10 @@ pub fn build(b: *std.Build) void {
         .root_module = main,
     });
 
+    // Android binaries are dynamically linked against bionic; the compiler
+    // then also knows the interpreter (/system/bin/linker64).
+    if (target.result.abi.isAndroid()) exe.linkage = .dynamic;
+
     if ((comptime builtin.target.os.tag.isDarwin()) and target.result.os.tag.isDarwin()) {
         if (std.zig.system.darwin.getSdk(b.allocator, io, &target.result)) |sdk| {
             main.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "/System/Library/PrivateFrameworks/" }) });
