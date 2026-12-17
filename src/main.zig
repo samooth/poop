@@ -28,6 +28,8 @@ const usage_text =
     \\ --color <when>         (default: auto) color output mode
     \\                            available options: 'auto', 'never', 'ansi'
     \\ -f, --allow-failures   (default: false) compare performance if a non-zero exit code is returned
+    \\ -i, --ignore-failure[=codes]
+    \\                        like -f, or only ignore the comma-separated exit codes
     \\ --export-json <path>   write results as JSON to <path> (rewritten after each benchmark)
     \\ --setup <cmd>          run cmd once before the runs of each command
     \\ --prepare <cmd>        run cmd before every (warmup and measured) execution
@@ -219,6 +221,26 @@ const ColorMode = enum {
     ansi,
 };
 
+/// Which non-zero exit codes may be ignored while benchmarking.
+const FailurePolicy = struct {
+    ignore_all: bool = false,
+    codes: std.bit_set.IntegerBitSet(256) = .empty,
+
+    fn shouldIgnore(policy: FailurePolicy, code: u8) bool {
+        return policy.ignore_all or policy.codes.isSet(code);
+    }
+
+    /// Adds the comma-separated exit codes in `text`.
+    fn addCodes(policy: *FailurePolicy, text: []const u8) !void {
+        var it = std.mem.splitScalar(u8, text, ',');
+        while (it.next()) |item| {
+            const trimmed = std.mem.trim(u8, item, " ");
+            if (trimmed.len == 0) continue;
+            policy.codes.set(try std.fmt.parseInt(u8, trimmed, 10));
+        }
+    }
+};
+
 /// Commands run around the benchmarked command, through a shell.
 const Hooks = struct {
     /// Once before the runs of each command.
@@ -254,7 +276,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var commands: std.ArrayList(Command) = .empty;
     var max_nano_seconds: u64 = std.time.ns_per_s * 5;
     var color: ColorMode = .auto;
-    var allow_failures = false;
+    var failure_policy: FailurePolicy = .{};
     var export_json_path: ?[]const u8 = null;
     var runs: ?u64 = null;
     var min_runs: ?u64 = null;
@@ -338,7 +360,16 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 std.process.exit(1);
             }
         } else if (std.mem.eql(u8, option.name, "-f") or std.mem.eql(u8, option.name, "--allow-failures")) {
-            allow_failures = true;
+            failure_policy.ignore_all = true;
+        } else if (std.mem.eql(u8, option.name, "-i") or std.mem.eql(u8, option.name, "--ignore-failure")) {
+            if (option.inline_value) |codes| {
+                failure_policy.addCodes(codes) catch {
+                    std.debug.print("invalid exit code list for --ignore-failure: '{s}'\n", .{codes});
+                    std.process.exit(1);
+                };
+            } else {
+                failure_policy.ignore_all = true;
+            }
         } else if (std.mem.eql(u8, option.name, "--export-json")) {
             export_json_path = optionValue(args, &arg_i, option.name, option.inline_value, "a file path");
         } else if (std.mem.eql(u8, option.name, "--setup")) {
@@ -488,7 +519,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
                 switch (term) {
                     .exited => |code| {
-                        if (code != 0 and !allow_failures) {
+                        if (code != 0 and !failure_policy.shouldIgnore(code)) {
                             if (terminal.mode != .no_color) bar.clear(io) catch {};
                             std.debug.print("\nerror: Warmup command '{s}' failed with exit code {d}:\n{s}", .{
                                 command.raw_cmd,
@@ -534,7 +565,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
             switch (term) {
                 .exited => |code| {
-                    if (code != 0 and !allow_failures) {
+                    if (code != 0 and !failure_policy.shouldIgnore(code)) {
                         if (terminal.mode != .no_color)
                             bar.clear(io) catch {};
                         std.debug.print("\nerror: Benchmark {d} command '{s}' failed with exit code {d}:\n", .{
@@ -768,6 +799,23 @@ fn optionValue(
         std.process.exit(1);
     }
     return args[arg_i.*];
+}
+
+test "FailurePolicy ignores all or selected exit codes" {
+    const none: FailurePolicy = .{};
+    try std.testing.expect(!none.shouldIgnore(1));
+
+    const all: FailurePolicy = .{ .ignore_all = true };
+    try std.testing.expect(all.shouldIgnore(1));
+    try std.testing.expect(all.shouldIgnore(255));
+
+    var selected: FailurePolicy = .{};
+    try selected.addCodes("1, 3,255");
+    try std.testing.expect(selected.shouldIgnore(1));
+    try std.testing.expect(!selected.shouldIgnore(2));
+    try std.testing.expect(selected.shouldIgnore(3));
+    try std.testing.expect(selected.shouldIgnore(255));
+    try std.testing.expectError(error.InvalidCharacter, selected.addCodes("x"));
 }
 
 test "splitOption separates an inline value" {

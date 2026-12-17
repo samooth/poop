@@ -34,6 +34,8 @@ Options:
  --color <when>         (default: auto) color output mode
                             available options: 'auto', 'never', 'ansi'
  -f, --allow-failures   (default: false) compare performance if a non-zero exit code is returned
+ -i, --ignore-failure[=codes]
+                        like -f, or only ignore the comma-separated exit codes
  --export-json <path>   write results as JSON to <path> (rewritten after each benchmark)
  --setup <cmd>          run cmd once before the runs of each command
  --prepare <cmd>        run cmd before every (warmup and measured) execution
