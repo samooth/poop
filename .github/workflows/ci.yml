@@ -26,6 +26,10 @@ jobs:
     - name: Build
       run: zig build -Doptimize=ReleaseSafe -Dtarget=${{ matrix.target }}
 
+    - name: Run tests (native)
+      if: matrix.target == 'x86_64-linux'
+      run: zig build test
+
     - name: Smoke test (native)
       if: matrix.target == 'x86_64-linux'
       run: |
@@ -52,6 +56,9 @@ jobs:
 
     - name: Build
       run: zig build -Doptimize=ReleaseSafe
+
+    - name: Run tests
+      run: zig build test
 
     - name: Smoke test
       run: ./zig-out/bin/poop --help > /dev/null

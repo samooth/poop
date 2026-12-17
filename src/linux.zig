@@ -28,6 +28,12 @@ fn readPerfFd(fd: fd_t) !usize {
     return result;
 }
 
+/// Splits a cumulative counter reading into the counts since `last`.
+/// If the counter was reset behind our back, `raw` already is the delta.
+fn countsSince(last: usize, raw: usize) struct { delta: usize, last: usize } {
+    return .{ .delta = if (raw >= last) raw - last else raw, .last = raw };
+}
+
 pub const Perf = struct {
     io: std.Io,
     perf_fds: [perf_measurements.len]fd_t = undefined,
@@ -41,11 +47,9 @@ pub const Perf = struct {
     /// Reads counter `index` and returns the counts since the previous read.
     fn counterDelta(perf: *Perf, index: usize) !usize {
         const raw = try readPerfFd(perf.perf_fds[index]);
-        const last = perf.last_counters[index];
-        // If the counter was reset behind our back, `raw` already is the delta.
-        const delta = if (raw >= last) raw - last else raw;
-        perf.last_counters[index] = raw;
-        return delta;
+        const next = countsSince(perf.last_counters[index], raw);
+        perf.last_counters[index] = next.last;
+        return next.delta;
     }
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, environ_map: std.process.Environ.Map) !Perf {
@@ -139,3 +143,20 @@ pub const Perf = struct {
         return term;
     }
 };
+
+test "countsSince returns per-run deltas from cumulative readings" {
+    var last: usize = 0;
+    var deltas: [3]usize = undefined;
+    for ([_]usize{ 100, 250, 400 }, &deltas) |raw, *delta| {
+        const next = countsSince(last, raw);
+        delta.* = next.delta;
+        last = next.last;
+    }
+    try std.testing.expectEqualSlices(usize, &.{ 100, 150, 150 }, &deltas);
+}
+
+test "countsSince treats a lowered reading as a reset" {
+    const next = countsSince(400, 30);
+    try std.testing.expectEqual(@as(usize, 30), next.delta);
+    try std.testing.expectEqual(@as(usize, 30), next.last);
+}

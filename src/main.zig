@@ -704,3 +704,108 @@ const t_table95_10s_10to120 = [_]f64{
     1.982,
     1.98,
 };
+
+test {
+    // Pull in the tests of the imported platform and UI modules; Zig only
+    // discovers tests from files analyzed by the test root.
+    _ = @import("progress.zig");
+    if (comptime native_os == .linux) _ = @import("linux.zig");
+}
+
+fn testSample(wall_time: u64) Sample {
+    return .{
+        .wall_time = wall_time,
+        .cpu_cycles = 0,
+        .instructions = 0,
+        .cache_references = 0,
+        .cache_misses = 0,
+        .branch_misses = 0,
+        .peak_rss = 0,
+    };
+}
+
+fn expectArgv(expected: []const []const u8, actual: []const []const u8) !void {
+    try std.testing.expectEqual(expected.len, actual.len);
+    for (expected, actual) |e, a| try std.testing.expectEqualStrings(e, a);
+}
+
+test "parseCmd splits a command line on spaces" {
+    const gpa = std.testing.allocator;
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(gpa);
+
+    try parseCmd(gpa, &argv, "zig build-exe hello.zig");
+    try expectArgv(&.{ "zig", "build-exe", "hello.zig" }, argv.items);
+
+    try parseCmd(gpa, &argv, "  a   b  ");
+    try expectArgv(&.{ "zig", "build-exe", "hello.zig", "a", "b" }, argv.items);
+}
+
+test "parseCmd yields nothing for an empty command" {
+    const gpa = std.testing.allocator;
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(gpa);
+
+    try parseCmd(gpa, &argv, "   ");
+    try std.testing.expectEqual(@as(usize, 0), argv.items.len);
+}
+
+test "structFieldNames lists every struct field" {
+    const names = structFieldNames(Sample);
+    try std.testing.expectEqual(@as(usize, 7), names.len);
+    try std.testing.expectEqualStrings("wall_time", names[0]);
+    inline for (names) |name| try std.testing.expect(@hasField(Sample, name));
+}
+
+test "Measurement.compute summarises samples" {
+    var samples = [_]Sample{ testSample(5), testSample(1), testSample(3), testSample(2), testSample(4) };
+    const m = Measurement.compute(&samples, "wall_time", .nanoseconds);
+
+    try std.testing.expectEqual(@as(u64, 1), m.min);
+    try std.testing.expectEqual(@as(u64, 5), m.max);
+    try std.testing.expectEqual(@as(u64, 3), m.median);
+    try std.testing.expectEqual(@as(f64, 3.0), m.mean);
+    try std.testing.expect(@abs(m.std_dev - 1.5811) < 0.001);
+    try std.testing.expectEqual(@as(u64, 5), m.sample_count);
+    try std.testing.expectEqual(@as(u64, 0), m.outlier_count);
+    try std.testing.expect(m.q1 <= m.median and m.median <= m.q3);
+}
+
+test "Measurement.compute flags outliers" {
+    var samples = [_]Sample{
+        testSample(1), testSample(2), testSample(3), testSample(4),   testSample(5),
+        testSample(6), testSample(7), testSample(8), testSample(100),
+    };
+    const m = Measurement.compute(&samples, "wall_time", .nanoseconds);
+    try std.testing.expectEqual(@as(u64, 1), m.outlier_count);
+}
+
+test "Measurement.compute handles a single sample" {
+    var samples = [_]Sample{testSample(42)};
+    const m = Measurement.compute(&samples, "wall_time", .nanoseconds);
+    try std.testing.expectEqual(@as(u64, 42), m.median);
+    try std.testing.expectEqual(@as(f64, 0.0), m.std_dev);
+}
+
+test "getStatScore95 uses the t table for small df and Z beyond it" {
+    try std.testing.expectEqual(@as(f64, 12.706), getStatScore95(1));
+    try std.testing.expectEqual(@as(f64, 2.048), getStatScore95(28));
+    try std.testing.expectEqual(@as(f64, 2.045), getStatScore95(29));
+    try std.testing.expectEqual(@as(f64, 2.042), getStatScore95(30));
+    try std.testing.expectEqual(@as(f64, 1.98), getStatScore95(120));
+    try std.testing.expectEqual(@as(f64, 1.96), getStatScore95(121));
+    try std.testing.expectEqual(@as(f64, 1.96), getStatScore95(null));
+}
+
+test "t tables are strictly decreasing" {
+    var prev = t_table95_1to30[0];
+    for (t_table95_1to30[1..]) |v| {
+        try std.testing.expect(v < prev);
+        prev = v;
+    }
+    prev = t_table95_10s_10to120[0];
+    for (t_table95_10s_10to120[1..]) |v| {
+        try std.testing.expect(v < prev);
+        prev = v;
+    }
+}

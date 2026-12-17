@@ -145,3 +145,8 @@ pub const ProgressBar = struct {
         self.buf.clearRetainingCapacity();
     }
 };
+
+test "getScreenWidth falls back to the default width without a terminal" {
+    // An invalid fd makes the ioctl fail, just like stdout being a pipe.
+    try std.testing.expectEqual(default_screen_width, getScreenWidth(-1));
+}

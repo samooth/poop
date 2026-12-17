@@ -39,6 +39,7 @@ Tested with [Zig](https://ziglang.org/) `0.16.0` and `0.17.0`.
 
 ```
 zig build
+zig build test
 ```
 
 ## Comparison with Hyperfine
