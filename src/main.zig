@@ -1,9 +1,8 @@
 const std = @import("std");
-const fd_t = std.posix.fd_t;
-const pid_t = std.os.pid_t;
 const assert = std.debug.assert;
 const progress = @import("./progress.zig");
 const json_export = @import("./export.zig");
+const platform = @import("./platform.zig");
 const MAX_SAMPLES = 10000;
 const builtin = @import("builtin");
 const native_os = builtin.os.tag;
@@ -27,11 +26,7 @@ const usage_text =
     \\
 ;
 
-const Perf = switch (native_os) {
-    .linux => @import("linux.zig").Perf,
-    .macos => @import("darwin.zig").Perf,
-    else => @compileError("unsupported OS"),
-};
+const Perf = platform.Perf;
 
 pub const Command = struct {
     raw_cmd: []const u8,
@@ -437,12 +432,14 @@ pub fn main(init: std.process.Init.Minimal) !void {
             try stdout_w.writeAll("\n");
 
             inline for (structFieldNames(Command.Measurements)) |field_name| {
-                const measurement = @field(command.measurements, field_name);
-                const first_measurement = if (command_n == 1)
-                    null
-                else
-                    @field(commands.items[0].measurements, field_name);
-                try printMeasurement(terminal, measurement, field_name, first_measurement, commands.items.len);
+                if (comptime platform.supports(field_name)) {
+                    const measurement = @field(command.measurements, field_name);
+                    const first_measurement = if (command_n == 1)
+                        null
+                    else
+                        @field(commands.items[0].measurements, field_name);
+                    try printMeasurement(terminal, measurement, field_name, first_measurement, commands.items.len);
+                }
             }
 
             try stdout_w.flush(); // 💩
@@ -829,6 +826,7 @@ test {
     // only discovers tests from files analyzed by the test root.
     _ = @import("progress.zig");
     _ = @import("export.zig");
+    _ = @import("portable.zig");
     if (comptime native_os == .linux) _ = @import("linux.zig");
 }
 

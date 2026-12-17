@@ -42,6 +42,32 @@ jobs:
         name: poop-${{ matrix.zig-version }}-${{ matrix.target }}
         path: zig-out/bin/*
 
+  build-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        zig-version: [ 0.16.0, 0.17.0 ]
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: mlugg/setup-zig@v1
+      with:
+        version: ${{ matrix.zig-version }}
+
+    - name: Format check
+      run: zig fmt --check src build.zig
+
+    - name: Build
+      run: zig build -Doptimize=ReleaseSafe
+
+    - name: Run tests
+      run: zig build test
+
+    - name: Smoke test
+      run: |
+        ./zig-out/bin/poop.exe --help
+        ./zig-out/bin/poop.exe -d 100 --color never "cmd /c exit 0"
+
   build-macos:
     strategy:
       fail-fast: false

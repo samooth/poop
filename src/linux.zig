@@ -13,6 +13,12 @@ const PerfMeasurement = struct {
     config: u64,
 };
 
+/// This backend measures every metric.
+pub fn supports(comptime metric: []const u8) bool {
+    _ = metric;
+    return true;
+}
+
 const perf_measurements = [_]PerfMeasurement{
     .{ .name = "cpu_cycles", .config = 0 }, // PERF_COUNT_HW_CPU_CYCLES
     .{ .name = "instructions", .config = 1 }, // PERF_COUNT_HW_INSTRUCTIONS

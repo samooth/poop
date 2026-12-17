@@ -26,12 +26,6 @@ const bar = "━";
 const half_bar_left = "╸";
 const half_bar_right = "╺";
 const WIDTH_PADDING: usize = 100;
-// https://docs.rs/libc/latest/libc/constant.TIOCGWINSZ.html
-const TIOCGWINSZ: u64 = switch (builtin.os.tag) {
-    .linux => 0x5413,
-    .macos => 1_074_295_912,
-    else => @compileError("unsupported OS"),
-};
 
 const Winsize = extern struct {
     ws_row: c_ushort,
@@ -40,19 +34,46 @@ const Winsize = extern struct {
     ws_ypixel: c_ushort,
 };
 
-/// Width to assume when stdout is not a terminal (the ioctl fails) or the
+/// Width to assume when stdout is not a terminal (the query fails) or the
 /// terminal reports no columns.
 const default_screen_width: usize = 80;
 
-pub fn getScreenWidth(stdout: std.posix.fd_t) usize {
+fn widthOrFallback(columns: usize) usize {
+    return if (columns == 0) default_screen_width else columns;
+}
+
+pub fn getScreenWidth(io: std.Io, stdout: std.Io.File) usize {
+    return switch (builtin.os.tag) {
+        .linux, .macos => posixScreenWidth(stdout),
+        .windows => windowsScreenWidth(io, stdout),
+        else => default_screen_width,
+    };
+}
+
+fn posixScreenWidth(stdout: std.Io.File) usize {
+    // https://docs.rs/libc/latest/libc/constant.TIOCGWINSZ.html
+    const TIOCGWINSZ: u64 = switch (builtin.os.tag) {
+        .linux => 0x5413,
+        .macos => 1_074_295_912,
+        else => unreachable, // only called on Linux and macOS
+    };
     var winsize: Winsize = std.mem.zeroes(Winsize);
     switch (builtin.os.tag) {
-        .linux => _ = std.os.linux.ioctl(stdout, @intCast(TIOCGWINSZ), @intFromPtr(&winsize)),
-        .macos => _ = std.c.ioctl(stdout, TIOCGWINSZ, @intFromPtr(&winsize)),
-        else => @compileError("unsupported OS"),
+        .linux => _ = std.os.linux.ioctl(stdout.handle, @intCast(TIOCGWINSZ), @intFromPtr(&winsize)),
+        .macos => _ = std.c.ioctl(stdout.handle, TIOCGWINSZ, @intFromPtr(&winsize)),
+        else => unreachable,
     }
-    const width: usize = @intCast(winsize.ws_col);
-    return if (width == 0) default_screen_width else width;
+    return widthOrFallback(winsize.ws_col);
+}
+
+fn windowsScreenWidth(io: std.Io, stdout: std.Io.File) usize {
+    var info = std.os.windows.CONSOLE.USER_IO.GET_SCREEN_BUFFER_INFO;
+    switch (info.operate(io, stdout) catch return default_screen_width) {
+        .SUCCESS => {},
+        else => return default_screen_width,
+    }
+    const columns = info.Data.dwWindowSize.X;
+    return if (columns > 0) @intCast(columns) else default_screen_width;
 }
 
 pub const EscapeCodes = struct {
@@ -80,7 +101,7 @@ pub const ProgressBar = struct {
     last_rendered: std.Io.Timestamp,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, stdout: std.Io.File) !Self {
-        const width = getScreenWidth(stdout.handle);
+        const width = getScreenWidth(io, stdout);
         const buf = try std.ArrayList(u8).initCapacity(gpa, width + WIDTH_PADDING);
         return Self{
             .gpa = gpa,
@@ -105,7 +126,7 @@ pub const ProgressBar = struct {
         }
         try self.clear(io);
         self.last_rendered = now;
-        const width = getScreenWidth(self.stdout.handle);
+        const width = getScreenWidth(io, self.stdout);
 
         var aw: std.Io.Writer.Allocating = .fromArrayList(self.gpa, &self.buf);
         defer self.buf = aw.toArrayList();
@@ -146,7 +167,7 @@ pub const ProgressBar = struct {
     }
 };
 
-test "getScreenWidth falls back to the default width without a terminal" {
-    // An invalid fd makes the ioctl fail, just like stdout being a pipe.
-    try std.testing.expectEqual(default_screen_width, getScreenWidth(-1));
+test "widthOrFallback defaults when the terminal reports no columns" {
+    try std.testing.expectEqual(default_screen_width, widthOrFallback(0));
+    try std.testing.expectEqual(@as(usize, 120), widthOrFallback(120));
 }

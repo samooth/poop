@@ -1,6 +1,7 @@
 //! Machine-readable export of benchmark results.
 const std = @import("std");
 const main = @import("main.zig");
+const platform = @import("platform.zig");
 
 const Command = main.Command;
 const Measurement = main.Measurement;
@@ -44,11 +45,15 @@ fn writeCommand(w: *std.Io.Writer, command: Command) !void {
     try w.print("{d}", .{command.sample_count});
 
     try w.writeAll(",\"measurements\":{");
-    inline for (structFieldNames(Command.Measurements), 0..) |field_name, i| {
-        if (i != 0) try w.writeByte(',');
-        try writeString(w, field_name);
-        try w.writeByte(':');
-        try writeMeasurement(w, @field(command.measurements, field_name));
+    var first = true;
+    inline for (structFieldNames(Command.Measurements)) |field_name| {
+        if (comptime platform.supports(field_name)) {
+            if (!first) try w.writeByte(',');
+            first = false;
+            try writeString(w, field_name);
+            try w.writeByte(':');
+            try writeMeasurement(w, @field(command.measurements, field_name));
+        }
     }
 
     try w.writeAll("},\"samples\":[");
@@ -74,10 +79,14 @@ fn writeMeasurement(w: *std.Io.Writer, m: Measurement) !void {
 
 fn writeSample(w: *std.Io.Writer, sample: Sample) !void {
     try w.writeByte('{');
-    inline for (structFieldNames(Sample), 0..) |field_name, i| {
-        if (i != 0) try w.writeByte(',');
-        try writeString(w, field_name);
-        try w.print(":{d}", .{@field(sample, field_name)});
+    var first = true;
+    inline for (structFieldNames(Sample)) |field_name| {
+        if (comptime platform.supports(field_name)) {
+            if (!first) try w.writeByte(',');
+            first = false;
+            try writeString(w, field_name);
+            try w.print(":{d}", .{@field(sample, field_name)});
+        }
     }
     try w.writeByte('}');
 }
@@ -174,11 +183,10 @@ test "writeJson documents commands, measurements and samples" {
         "\"min\":1,\"q1\":1,\"median\":2,\"q3\":3,\"max\":4,\"outliers\":1,\"sample_count\":2}";
     try std.testing.expect(std.mem.indexOf(u8, json, wall_time) != null);
 
-    const samples =
-        "\"samples\":[{\"wall_time\":10,\"cpu_cycles\":2,\"instructions\":3," ++
-        "\"cache_references\":4,\"cache_misses\":5,\"branch_misses\":6,\"peak_rss\":7}," ++
-        "{\"wall_time\":20,";
-    try std.testing.expect(std.mem.indexOf(u8, json, samples) != null);
+    // Platform-independent: counters may be unsupported (and then omitted),
+    // but wall_time comes first and peak_rss last in the Sample declaration.
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"samples\":[{\"wall_time\":10,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"peak_rss\":7},{\"wall_time\":20,") != null);
 }
 
 test "writeString escapes JSON special characters" {

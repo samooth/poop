@@ -11,6 +11,12 @@ const Sample = @import("main.zig").Sample;
 
 const Error = kperf.Error;
 
+/// This backend measures every metric.
+pub fn supports(comptime metric: []const u8) bool {
+    _ = metric;
+    return true;
+}
+
 const kpep_config = kperf.kpep_config;
 const kpep_db = kperf.kpep_db;
 const kpep_event = kperf.kpep_event;

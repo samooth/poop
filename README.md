@@ -7,7 +7,8 @@ Stop flushing your performance down the drain.
 ## Overview
 
 This command line tool uses Linux's `perf_event_open` / macOS's kperf and kperfdata functionality to compare the performance of
-multiple commands with a colorful terminal user interface.
+multiple commands with a colorful terminal user interface. On other platforms (e.g. Windows) it falls back to wall-clock
+time and peak memory, as hardware counters need a kernel driver or ETW there.
 
 ![image](https://github.com/andrewrk/poop/assets/106511/6fc9d22b-f95b-46ce-8dc5-d5cecc77c226)
 
@@ -73,9 +74,9 @@ commands survive a later failure.
 ```
 
 `measurements` holds the summary statistics per metric (the example omits the
-other six entries for brevity) and states each unit. Raw `samples` keep their
-run order and use base units: `wall_time` in nanoseconds, `peak_rss` in bytes
-and the rest are event counts.
+other six entries for brevity) and states each unit. Metrics the platform cannot
+measure are omitted. Raw `samples` keep their run order and use base units:
+`wall_time` in nanoseconds, `peak_rss` in bytes and the rest are event counts.
 
 ## Building from Source
 
@@ -107,4 +108,4 @@ to it, and estimates a 95% confidence interval for each delta, marking only the
 statistically significant changes. Hyperfine also uses the first command as the
 reference, but reports plain percentage changes without a confidence interval.
 
-While Hyperfine is cross-platform, Poop supports Linux and macOS only.
+Poop runs on Linux, macOS and Windows (hardware counters are only available on Linux and macOS).
