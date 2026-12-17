@@ -1,0 +1,133 @@
+//! End-to-end tests that run the installed `poop` binary.
+//!
+//! The build wires them up with the project root as working directory, after
+//! the install step placed `zig-out/bin/poop` (`poop.exe` on Windows).
+const std = @import("std");
+const builtin = @import("builtin");
+
+const exe_path = if (builtin.os.tag == .windows) "zig-out/bin/poop.exe" else "zig-out/bin/poop";
+
+const Result = struct {
+    term: std.process.Child.Term,
+    stdout: []const u8,
+    stderr: []const u8,
+
+    fn expectExit(result: Result, code: u8) !void {
+        switch (result.term) {
+            .exited => |actual| try std.testing.expectEqual(code, actual),
+            else => return error.UnexpectedTermination,
+        }
+    }
+
+    fn expectStdoutContains(result: Result, needle: []const u8) !void {
+        try std.testing.expect(std.mem.indexOf(u8, result.stdout, needle) != null);
+    }
+};
+
+/// Runs the poop binary with `args`, capturing its output. The caller owns
+/// `arena`, which holds the captured output.
+fn run(arena: std.mem.Allocator, args: []const []const u8) !Result {
+    const io = std.testing.io;
+
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.append(arena, exe_path);
+    try argv.appendSlice(arena, args);
+
+    var child = try std.process.spawn(io, .{
+        .argv = argv.items,
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .pipe,
+    });
+
+    var stdout_buffer: [4096]u8 = undefined;
+    var stdout_reader = child.stdout.?.readerStreaming(io, &stdout_buffer);
+    const stdout = try stdout_reader.interface.allocRemaining(arena, .limited(1 << 20));
+
+    var stderr_buffer: [4096]u8 = undefined;
+    var stderr_reader = child.stderr.?.readerStreaming(io, &stderr_buffer);
+    const stderr = try stderr_reader.interface.allocRemaining(arena, .limited(1 << 20));
+
+    return .{ .term = try child.wait(io), .stdout = stdout, .stderr = stderr };
+}
+
+test "--help lists the options and exits successfully" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    const result = try run(arena, &.{"--help"});
+    try result.expectExit(0);
+    try result.expectStdoutContains("Usage: poop");
+    try result.expectStdoutContains("--runs");
+    try std.testing.expectEqual(@as(usize, 0), result.stderr.len);
+}
+
+test "an unknown option fails with a usage error" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    const result = try run(arena, &.{"--nope"});
+    try result.expectExit(1);
+    try std.testing.expect(std.mem.indexOf(u8, result.stderr, "unrecognized argument") != null);
+}
+
+test "--runs fixes the number of samples" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    const result = try run(arena, &.{ "--debug-mode", "--runs", "3", "--color", "never", "sleep 0.01" });
+    try result.expectExit(0);
+    try result.expectStdoutContains("Benchmark 1 (3 runs)");
+    try result.expectStdoutContains("wall_time");
+}
+
+test "the delta between commands is reported" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    const result = try run(arena, &.{ "--debug-mode", "--runs", "2", "--color", "never", "sleep 0.01", "sleep 0.02" });
+    try result.expectExit(0);
+    try result.expectStdoutContains("+100.0%");
+}
+
+test "--export-json writes the results of every command" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const path = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}/out.json", .{tmp.sub_path[0..]});
+    const result = try run(arena, &.{
+        "--debug-mode", "--runs", "2", "--color", "never", "--export-json", path, "sleep 0.01",
+    });
+    try result.expectExit(0);
+
+    const json = try tmp.dir.readFileAlloc(std.testing.io, "out.json", arena, .limited(1 << 20));
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"command\":\"sleep 0.01\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"sample_count\":2") != null);
+}
+
+test "a failing command aborts the run" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    const result = try run(arena, &.{ "--debug-mode", "--runs", "2", "--color", "never", "exit 3" });
+    try result.expectExit(1);
+    try std.testing.expect(std.mem.indexOf(u8, result.stderr, "failed with exit code 3") != null);
+}
+
+test "--allow-failures keeps benchmarking failing commands" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    const result = try run(arena, &.{ "--debug-mode", "-f", "--runs", "2", "--color", "never", "exit 3" });
+    try result.expectExit(0);
+}

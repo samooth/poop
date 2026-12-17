@@ -34,6 +34,79 @@ const usage_text =
 
 const Perf = platform.Perf;
 
+/// Deterministic stand-in for `Perf` used by `--debug-mode`, so the
+/// integration tests can exercise the CLI without running commands or
+/// touching hardware counters. `sleep <seconds>` takes that long and
+/// `exit <code>` reports that exit code; everything else takes 1ms and
+/// succeeds. The counters are fixed multiples of the wall time.
+const MockPerf = struct {
+    sample: Sample = undefined,
+
+    fn measure(mock: *MockPerf, argv: []const []const u8, w: *std.Io.Writer, discarded: *?usize) !std.process.Child.Term {
+        _ = w;
+        _ = discarded;
+
+        var exit_code: u8 = 0;
+        var wall_time: u64 = std.time.ns_per_ms;
+        if (argv.len == 2) {
+            if (std.mem.eql(u8, argv[0], "exit")) {
+                exit_code = std.fmt.parseInt(u8, argv[1], 10) catch 1;
+            } else if (std.mem.eql(u8, argv[0], "sleep")) {
+                if (std.fmt.parseFloat(f64, argv[1])) |seconds| {
+                    wall_time = @intFromFloat(seconds * @as(f64, std.time.ns_per_s));
+                } else |_| {}
+            }
+        }
+
+        mock.sample = .{
+            .wall_time = wall_time,
+            .user_time = wall_time * 6 / 10,
+            .system_time = wall_time * 3 / 10,
+            .cpu_time = wall_time * 9 / 10,
+            .cpu_cycles = wall_time * 10,
+            .instructions = wall_time * 8,
+            .cache_references = wall_time / 2,
+            .cache_misses = wall_time / 10,
+            .branch_misses = wall_time / 20,
+            .peak_rss = 1024 * 1024,
+        };
+        return .{ .exited = exit_code };
+    }
+};
+
+/// The measurement backend: the platform's real counters, or the
+/// deterministic mock behind `--debug-mode`.
+const Backend = union(enum) {
+    real: Perf,
+    mock: MockPerf,
+
+    fn init(debug_mode: bool, gpa: std.mem.Allocator, io: std.Io, environ_map: std.process.Environ.Map) !Backend {
+        if (debug_mode) return .{ .mock = .{} };
+        return .{ .real = try .init(gpa, io, environ_map) };
+    }
+
+    fn deinit(backend: *Backend) void {
+        switch (backend.*) {
+            .real => |*real| real.deinit(),
+            .mock => {},
+        }
+    }
+
+    fn measure(backend: *Backend, argv: []const []const u8, w: *std.Io.Writer, discarded: *?usize) !std.process.Child.Term {
+        return switch (backend.*) {
+            .real => |*real| real.measure(argv, w, discarded),
+            .mock => |*mock| mock.measure(argv, w, discarded),
+        };
+    }
+
+    fn sample(backend: *const Backend) Sample {
+        return switch (backend.*) {
+            .real => |real| real.sample,
+            .mock => |mock| mock.sample,
+        };
+    }
+};
+
 pub const Command = struct {
     raw_cmd: []const u8,
     argv: []const []const u8,
@@ -180,6 +253,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var max_runs: ?u64 = null;
     var warmup_runs: u64 = 0;
     var hooks: Hooks = .{};
+    var debug_mode = false;
 
     var arg_i: usize = 1;
     while (arg_i < args.len) : (arg_i += 1) {
@@ -244,6 +318,9 @@ pub fn main(init: std.process.Init.Minimal) !void {
             hooks.conclude = optionValue(args, &arg_i, arg, "a command");
         } else if (std.mem.eql(u8, arg, "--cleanup")) {
             hooks.cleanup = optionValue(args, &arg_i, arg, "a command");
+        } else if (std.mem.eql(u8, arg, "--debug-mode")) {
+            // Hidden: deterministic mock backend used by the integration tests.
+            debug_mode = true;
         } else if (std.mem.eql(u8, arg, "--list-darwin-events")) {
             switch (native_os) {
                 .macos => {
@@ -301,8 +378,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
         },
     };
 
-    var perf: Perf = try .init(gpa, io, environ_map);
-    defer perf.deinit();
+    var backend: Backend = try .init(debug_mode, gpa, io, environ_map);
+    defer backend.deinit();
 
     const samples_buf = try arena.alloc(Sample, std.math.cast(usize, run_capacity) orelse {
         std.debug.print("too many runs: {d}\n", .{run_capacity});
@@ -329,7 +406,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 var stderr_buffer: [4096]u8 = undefined;
                 var w = std.Io.Writer.fixed(&stderr_buffer);
                 var discarded: ?usize = null;
-                const term = try perf.measure(command.argv, &w, &discarded);
+                const term = try backend.measure(command.argv, &w, &discarded);
                 try runHook(io, hooks.conclude, "conclude");
 
                 switch (term) {
@@ -341,12 +418,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
                                 code,
                                 w.buffered(),
                             });
-                            abortWithCleanup(io, hooks, &perf);
+                            abortWithCleanup(io, hooks, &backend);
                         }
                     },
                     else => {
                         std.debug.print("error: Warmup command '{s}' terminated unexpectedly\n", .{command.raw_cmd});
-                        abortWithCleanup(io, hooks, &perf);
+                        abortWithCleanup(io, hooks, &backend);
                     },
                 }
 
@@ -375,7 +452,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             var stderr_buffer: [4096]u8 = undefined;
             var w = std.Io.Writer.fixed(&stderr_buffer);
             var discarded: ?usize = null;
-            const term = try perf.measure(command.argv, &w, &discarded);
+            const term = try backend.measure(command.argv, &w, &discarded);
             try runHook(io, hooks.conclude, "conclude");
 
             switch (term) {
@@ -407,16 +484,16 @@ pub fn main(init: std.process.Init.Minimal) !void {
                                 .{w.buffered()},
                             );
                         }
-                        abortWithCleanup(io, hooks, &perf);
+                        abortWithCleanup(io, hooks, &backend);
                     }
                 },
                 else => {
                     std.debug.print("error: terminated unexpectedly\n", .{});
-                    abortWithCleanup(io, hooks, &perf);
+                    abortWithCleanup(io, hooks, &backend);
                 },
             }
 
-            samples_buf[sample_index] = perf.sample;
+            samples_buf[sample_index] = backend.sample();
 
             if (terminal.mode != .no_color) {
                 bar.estimate = if (runs) |count|
@@ -517,7 +594,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         if (export_json_path) |path| {
             json_export.writeJsonFile(io, arena, path, commands.items[0..command_n]) catch |err| {
                 std.debug.print("error: unable to write JSON export to '{s}': {t}\n", .{ path, err });
-                abortWithCleanup(io, hooks, &perf);
+                abortWithCleanup(io, hooks, &backend);
             };
         }
 
@@ -631,9 +708,9 @@ fn runHook(io: std.Io, hook: ?[]const u8, kind: []const u8) !void {
 
 /// Runs the cleanup hook (best effort) and exits. `std.process.exit` skips
 /// defers, so cleanup must happen here on failure paths.
-fn abortWithCleanup(io: std.Io, hooks: Hooks, perf: *Perf) noreturn {
+fn abortWithCleanup(io: std.Io, hooks: Hooks, backend: *Backend) noreturn {
     runHook(io, hooks.cleanup, "cleanup") catch {};
-    perf.deinit();
+    backend.deinit();
     std.process.exit(1);
 }
 
@@ -1007,6 +1084,21 @@ fn testSample(wall_time: u64) Sample {
         .branch_misses = 0,
         .peak_rss = 0,
     };
+}
+
+test "MockPerf derives deterministic samples and exit codes" {
+    var buffer: [16]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buffer);
+    var discarded: ?usize = null;
+
+    var mock: MockPerf = .{};
+    const term = try mock.measure(&.{ "sleep", "0.01" }, &w, &discarded);
+    try std.testing.expectEqual(@as(u8, 0), term.exited);
+    try std.testing.expectEqual(@as(u64, 10 * std.time.ns_per_ms), mock.sample.wall_time);
+    try std.testing.expectEqual(@as(u64, 9 * std.time.ns_per_ms), mock.sample.cpu_time);
+    try std.testing.expectEqual(mock.sample.user_time + mock.sample.system_time, mock.sample.cpu_time);
+
+    try std.testing.expectEqual(@as(u8, 3), (try mock.measure(&.{ "exit", "3" }, &w, &discarded)).exited);
 }
 
 test "hookArgv keeps the hook as a single shell argument" {

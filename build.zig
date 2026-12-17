@@ -46,6 +46,20 @@ pub fn build(b: *std.Build) void {
     });
     const tests = b.addTest(.{ .root_module = test_mod });
     const run_tests = b.addRunArtifact(tests);
-    const test_step = b.step("test", "Run unit tests");
+    const test_step = b.step("test", "Run unit and integration tests");
     test_step.dependOn(&run_tests.step);
+
+    // Integration tests spawn the installed binary, so they run from the
+    // project root after the install step.
+    const integration_mod = b.createModule(.{
+        .root_source_file = b.path("tests/integration.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    const integration_tests = b.addTest(.{ .root_module = integration_mod });
+    const run_integration = b.addRunArtifact(integration_tests);
+    run_integration.setCwd(b.path("."));
+    run_integration.step.dependOn(b.getInstallStep());
+    test_step.dependOn(&run_integration.step);
 }
