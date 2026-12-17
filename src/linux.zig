@@ -28,69 +28,64 @@ fn readPerfFd(fd: fd_t) !usize {
     return result;
 }
 
-/// Splits a cumulative counter reading into the counts since `last`.
-/// If the counter was reset behind our back, `raw` already is the delta.
-fn countsSince(last: usize, raw: usize) struct { delta: usize, last: usize } {
-    return .{ .delta = if (raw >= last) raw - last else raw, .last = raw };
+/// Closes every open descriptor in `perf_fds` and marks it as closed.
+fn closePerfFds(perf_fds: *[perf_measurements.len]fd_t) void {
+    for (perf_fds) |*fd| {
+        if (fd.* >= 0) _ = std.os.linux.close(fd.*);
+        fd.* = -1;
+    }
+}
+
+/// Opens a fresh counter group attached to the calling thread.
+///
+/// The events start disabled, are enabled by the child's exec
+/// (`enable_on_exec`), and `inherit` makes the child's counts land in these
+/// descriptors. Opening a new group for every run keeps the readings
+/// independent: the kernel accumulates inherited counts in the parent event
+/// and `PERF_EVENT_IOC_RESET` does not reliably clear them.
+fn openPerfFds() ![perf_measurements.len]fd_t {
+    var perf_fds: [perf_measurements.len]fd_t = @splat(-1);
+    errdefer closePerfFds(&perf_fds);
+
+    for (perf_measurements, &perf_fds) |measurement, *perf_fd| {
+        var attr: std.os.linux.perf_event_attr = .{
+            .type = PERF.TYPE.HARDWARE,
+            .config = measurement.config,
+            .flags = .{
+                .disabled = true,
+                .exclude_kernel = true,
+                .exclude_hv = true,
+                .inherit = true,
+                .enable_on_exec = true,
+            },
+        };
+        perf_fd.* = std.posix.perf_event_open(&attr, 0, -1, perf_fds[0], PERF.FLAG.FD_CLOEXEC) catch |err| {
+            std.debug.print("unable to open perf event: {t}\n", .{err});
+            return err;
+        };
+    }
+    return perf_fds;
 }
 
 pub const Perf = struct {
     io: std.Io,
-    perf_fds: [perf_measurements.len]fd_t = undefined,
-    /// Last raw reading of each counter. With `inherit`, the kernel folds the
-    /// counts of every finished child into the parent event, so readings are
-    /// cumulative across runs and `PERF_EVENT_IOC_RESET` does not reliably
-    /// clear them. Samples are therefore reported as deltas.
-    last_counters: [perf_measurements.len]usize = @splat(0),
     sample: Sample = undefined,
-
-    /// Reads counter `index` and returns the counts since the previous read.
-    fn counterDelta(perf: *Perf, index: usize) !usize {
-        const raw = try readPerfFd(perf.perf_fds[index]);
-        const next = countsSince(perf.last_counters[index], raw);
-        perf.last_counters[index] = next.last;
-        return next.delta;
-    }
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, environ_map: std.process.Environ.Map) !Perf {
         _ = gpa;
         _ = environ_map;
-        var perf_fds: [perf_measurements.len]fd_t = @splat(-1);
-        errdefer for (perf_fds) |fd| {
-            if (fd >= 0) _ = std.os.linux.close(fd);
-        };
-
-        for (perf_measurements, &perf_fds) |measurement, *perf_fd| {
-            var attr: std.os.linux.perf_event_attr = .{
-                .type = PERF.TYPE.HARDWARE,
-                .config = measurement.config,
-                .flags = .{
-                    .disabled = true,
-                    .exclude_kernel = true,
-                    .exclude_hv = true,
-                    .inherit = true,
-                    .enable_on_exec = true,
-                },
-            };
-            perf_fd.* = std.posix.perf_event_open(&attr, 0, -1, perf_fds[0], PERF.FLAG.FD_CLOEXEC) catch |err| {
-                std.debug.print("unable to open perf event: {t}\n", .{err});
-                return err;
-            };
-        }
-
-        return Perf{ .io = io, .perf_fds = perf_fds };
+        return .{ .io = io };
     }
 
     pub fn deinit(perf: *Perf) void {
-        for (&perf.perf_fds) |*perf_fd| {
-            _ = std.os.linux.close(perf_fd.*);
-            perf_fd.* = -1;
-        }
+        // Counters are opened and closed per run in `measure`; nothing is
+        // held here. Kept for the cross-platform Perf interface.
+        _ = perf;
     }
 
     pub fn measure(perf: *Perf, argv: []const []const u8, w: *std.Io.Writer, discarded: *?usize) !std.process.Child.Term {
-        _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.DISABLE, PERF.IOC_FLAG_GROUP);
-        _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.RESET, PERF.IOC_FLAG_GROUP);
+        var perf_fds = try openPerfFds();
+        defer closePerfFds(&perf_fds);
 
         const start = std.Io.Timestamp.now(perf.io, .awake);
 
@@ -122,41 +117,16 @@ pub const Perf = struct {
         };
         const duration = start.untilNow(perf.io, .awake);
 
-        _ = std.os.linux.ioctl(perf.perf_fds[0], PERF.EVENT_IOC.DISABLE, PERF.IOC_FLAG_GROUP);
-
-        const cpu_cycles = try perf.counterDelta(0);
-        const instructions = try perf.counterDelta(1);
-        const cache_references = try perf.counterDelta(2);
-        const cache_misses = try perf.counterDelta(3);
-        const branch_misses = try perf.counterDelta(4);
-
         perf.sample = .{
             .wall_time = @intCast(duration.toNanoseconds()),
             .peak_rss = child.resource_usage_statistics.getMaxRss() orelse 0,
-            .cpu_cycles = cpu_cycles,
-            .instructions = instructions,
-            .cache_references = cache_references,
-            .cache_misses = cache_misses,
-            .branch_misses = branch_misses,
+            .cpu_cycles = try readPerfFd(perf_fds[0]),
+            .instructions = try readPerfFd(perf_fds[1]),
+            .cache_references = try readPerfFd(perf_fds[2]),
+            .cache_misses = try readPerfFd(perf_fds[3]),
+            .branch_misses = try readPerfFd(perf_fds[4]),
         };
 
         return term;
     }
 };
-
-test "countsSince returns per-run deltas from cumulative readings" {
-    var last: usize = 0;
-    var deltas: [3]usize = undefined;
-    for ([_]usize{ 100, 250, 400 }, &deltas) |raw, *delta| {
-        const next = countsSince(last, raw);
-        delta.* = next.delta;
-        last = next.last;
-    }
-    try std.testing.expectEqualSlices(usize, &.{ 100, 150, 150 }, &deltas);
-}
-
-test "countsSince treats a lowered reading as a reset" {
-    const next = countsSince(400, 30);
-    try std.testing.expectEqual(@as(usize, 30), next.delta);
-    try std.testing.expectEqual(@as(usize, 30), next.last);
-}
