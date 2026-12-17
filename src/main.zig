@@ -3,6 +3,7 @@ const fd_t = std.posix.fd_t;
 const pid_t = std.os.pid_t;
 const assert = std.debug.assert;
 const progress = @import("./progress.zig");
+const json_export = @import("./export.zig");
 const MAX_SAMPLES = 10000;
 const builtin = @import("builtin");
 const native_os = builtin.os.tag;
@@ -17,6 +18,7 @@ const usage_text =
     \\ --color <when>         (default: auto) color output mode
     \\                            available options: 'auto', 'never', 'ansi'
     \\ -f, --allow-failures   (default: false) compare performance if a non-zero exit code is returned
+    \\ --export-json <path>   write results as JSON to <path> (rewritten after each benchmark)
     \\ --list-darwin-events   (Darwin-only) lists available CPU performance counters events
     \\
 ;
@@ -27,13 +29,15 @@ const Perf = switch (native_os) {
     else => @compileError("unsupported OS"),
 };
 
-const Command = struct {
+pub const Command = struct {
     raw_cmd: []const u8,
     argv: []const []const u8,
     measurements: Measurements,
     sample_count: usize,
+    /// Raw samples in run order, kept for the JSON export.
+    samples: []const Sample = &.{},
 
-    const Measurements = struct {
+    pub const Measurements = struct {
         wall_time: Measurement,
         peak_rss: Measurement,
         cpu_cycles: Measurement,
@@ -71,7 +75,7 @@ pub const Sample = struct {
 /// Zig 0.17 removed `@typeInfo(T).@"struct".fields` in favour of the parallel
 /// `field_names`/`field_types` arrays, while 0.16 only exposes `fields`. This
 /// helper keeps call sites identical on both versions.
-inline fn structFieldNames(comptime T: type) []const [:0]const u8 {
+pub inline fn structFieldNames(comptime T: type) []const [:0]const u8 {
     if (comptime builtin.zig_version.major > 0 or builtin.zig_version.minor >= 17) {
         return @typeInfo(T).@"struct".field_names;
     } else {
@@ -113,6 +117,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var max_nano_seconds: u64 = std.time.ns_per_s * 5;
     var color: ColorMode = .auto;
     var allow_failures = false;
+    var export_json_path: ?[]const u8 = null;
 
     var arg_i: usize = 1;
     while (arg_i < args.len) : (arg_i += 1) {
@@ -171,6 +176,13 @@ pub fn main(init: std.process.Init.Minimal) !void {
             }
         } else if (std.mem.eql(u8, arg, "-f") or std.mem.eql(u8, arg, "--allow-failures")) {
             allow_failures = true;
+        } else if (std.mem.eql(u8, arg, "--export-json")) {
+            arg_i += 1;
+            if (arg_i >= args.len) {
+                std.debug.print("'{s}' requires a file path.\n{s}", .{ arg, usage_text });
+                std.process.exit(1);
+            }
+            export_json_path = args[arg_i];
         } else if (std.mem.eql(u8, arg, "--list-darwin-events")) {
             switch (native_os) {
                 .macos => {
@@ -308,6 +320,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
         const all_samples = samples_buf[0..sample_index];
 
+        // Keep the raw samples in run order for the export: compute() sorts
+        // the sample buffer in place.
+        command.samples = try arena.dupe(Sample, all_samples);
+
         inline for (structFieldNames(Sample)) |field_name| {
             const unit = if (comptime std.mem.eql(u8, field_name, "wall_time"))
                 .nanoseconds
@@ -378,6 +394,14 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
             try stdout_w.flush(); // 💩
         }
+
+        if (export_json_path) |path| {
+            json_export.writeJsonFile(io, arena, path, commands.items[0..command_n]) catch |err| {
+                std.debug.print("error: unable to write JSON export to '{s}': {t}\n", .{ path, err });
+                perf.deinit();
+                std.process.exit(1);
+            };
+        }
     }
 
     try stdout_w.flush(); // 💩
@@ -388,7 +412,7 @@ fn parseCmd(arena: std.mem.Allocator, list: *std.ArrayList([]const u8), cmd: []c
     while (it.next()) |s| try list.append(arena, s);
 }
 
-const Measurement = struct {
+pub const Measurement = struct {
     q1: u64,
     median: u64,
     q3: u64,
@@ -400,7 +424,7 @@ const Measurement = struct {
     sample_count: u64,
     unit: Unit,
 
-    const Unit = enum {
+    pub const Unit = enum {
         nanoseconds,
         bytes,
         count,
@@ -706,9 +730,10 @@ const t_table95_10s_10to120 = [_]f64{
 };
 
 test {
-    // Pull in the tests of the imported platform and UI modules; Zig only
-    // discovers tests from files analyzed by the test root.
+    // Pull in the tests of the imported platform, UI and export modules; Zig
+    // only discovers tests from files analyzed by the test root.
     _ = @import("progress.zig");
+    _ = @import("export.zig");
     if (comptime native_os == .linux) _ = @import("linux.zig");
 }
 

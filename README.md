@@ -23,6 +23,7 @@ Options:
  --color <when>         (default: auto) color output mode
                             available options: 'auto', 'never', 'ansi'
  -f, --allow-failures   (default: false) compare performance if a non-zero exit code is returned
+ --export-json <path>   write results as JSON to <path> (rewritten after each benchmark)
  --list-darwin-events   (Darwin-only) lists available CPU performance counters events
 
 ```
