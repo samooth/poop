@@ -108,4 +108,5 @@ to it, and estimates a 95% confidence interval for each delta, marking only the
 statistically significant changes. Hyperfine also uses the first command as the
 reference, but reports plain percentage changes without a confidence interval.
 
-Poop runs on Linux, macOS and Windows (hardware counters are only available on Linux and macOS).
+Poop runs on Linux, macOS and Windows (hardware counters are only available on Linux and macOS). On Android the
+sandbox blocks `perf_event_open`, so only wall-clock time and peak memory are reported there.
