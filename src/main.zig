@@ -186,7 +186,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
         const arg = args[arg_i];
         if (!std.mem.startsWith(u8, arg, "-")) {
             var cmd_argv: std.ArrayList([]const u8) = .empty;
-            try parseCmd(arena, &cmd_argv, arg);
+            parseCmd(arena, &cmd_argv, arg) catch |err| {
+                std.debug.print("invalid command '{s}': {s}\n", .{ arg, @errorName(err) });
+                std.process.exit(1);
+            };
             if (cmd_argv.items.len == 0) {
                 std.debug.print("empty command: '{s}'\n", .{arg});
                 std.process.exit(1);
@@ -525,9 +528,61 @@ pub fn main(init: std.process.Init.Minimal) !void {
     try stdout_w.flush(); // 💩
 }
 
+/// Splits `cmd` into arguments on whitespace, honouring single and double
+/// quotes (removed from the result) and backslash escapes outside single
+/// quotes. Adjacent segments concatenate, like a shell without expansions.
 fn parseCmd(arena: std.mem.Allocator, list: *std.ArrayList([]const u8), cmd: []const u8) !void {
-    var it = std.mem.tokenizeScalar(u8, cmd, ' ');
-    while (it.next()) |s| try list.append(arena, s);
+    const Quote = enum { none, single, double };
+
+    var token: std.ArrayList(u8) = .empty;
+    defer token.deinit(arena);
+    var quote: Quote = .none;
+    var token_started = false;
+
+    var i: usize = 0;
+    while (i < cmd.len) : (i += 1) {
+        const c = cmd[i];
+        switch (quote) {
+            .single => {
+                if (c == '\'') quote = .none else try token.append(arena, c);
+            },
+            .double => {
+                if (c == '"') {
+                    quote = .none;
+                } else if (c == '\\' and i + 1 < cmd.len and (cmd[i + 1] == '"' or cmd[i + 1] == '\\')) {
+                    i += 1;
+                    try token.append(arena, cmd[i]);
+                } else {
+                    try token.append(arena, c);
+                }
+            },
+            .none => switch (c) {
+                ' ', '\t' => if (token_started) {
+                    try list.append(arena, try token.toOwnedSlice(arena));
+                    token_started = false;
+                },
+                '\'' => {
+                    quote = .single;
+                    token_started = true;
+                },
+                '"' => {
+                    quote = .double;
+                    token_started = true;
+                },
+                '\\' => {
+                    if (i + 1 < cmd.len) i += 1;
+                    try token.append(arena, cmd[i]);
+                    token_started = true;
+                },
+                else => {
+                    try token.append(arena, c);
+                    token_started = true;
+                },
+            },
+        }
+    }
+    if (quote != .none) return error.UnterminatedQuote;
+    if (token_started) try list.append(arena, try token.toOwnedSlice(arena));
 }
 
 /// Consumes and returns the value of option `arg`, exiting with a usage
@@ -983,23 +1038,57 @@ fn expectArgv(expected: []const []const u8, actual: []const []const u8) !void {
 }
 
 test "parseCmd splits a command line on spaces" {
-    const gpa = std.testing.allocator;
-    var argv: std.ArrayList([]const u8) = .empty;
-    defer argv.deinit(gpa);
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
 
-    try parseCmd(gpa, &argv, "zig build-exe hello.zig");
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(arena);
+
+    try parseCmd(arena, &argv, "zig build-exe hello.zig");
     try expectArgv(&.{ "zig", "build-exe", "hello.zig" }, argv.items);
 
-    try parseCmd(gpa, &argv, "  a   b  ");
+    try parseCmd(arena, &argv, "  a   b  ");
     try expectArgv(&.{ "zig", "build-exe", "hello.zig", "a", "b" }, argv.items);
 }
 
-test "parseCmd yields nothing for an empty command" {
-    const gpa = std.testing.allocator;
-    var argv: std.ArrayList([]const u8) = .empty;
-    defer argv.deinit(gpa);
+test "parseCmd honours quotes and escapes" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
 
-    try parseCmd(gpa, &argv, "   ");
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(arena);
+
+    try parseCmd(arena, &argv, "echo \"hello world\" 'a b' c\\ d");
+    try expectArgv(&.{ "echo", "hello world", "a b", "c d" }, argv.items);
+
+    argv.clearRetainingCapacity();
+    try parseCmd(arena, &argv, "\"\" x\"y\"z");
+    try expectArgv(&.{ "", "xyz" }, argv.items);
+}
+
+test "parseCmd rejects an unterminated quote" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(arena);
+
+    try std.testing.expectError(error.UnterminatedQuote, parseCmd(arena, &argv, "echo \"oops"));
+    try std.testing.expectError(error.UnterminatedQuote, parseCmd(arena, &argv, "echo 'oops"));
+}
+
+test "parseCmd yields nothing for an empty command" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(arena);
+
+    try parseCmd(arena, &argv, "  \t ");
     try std.testing.expectEqual(@as(usize, 0), argv.items.len);
 }
 
