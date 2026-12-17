@@ -29,6 +29,12 @@ Options:
                             available options: 'auto', 'never', 'ansi'
  -f, --allow-failures   (default: false) compare performance if a non-zero exit code is returned
  --export-json <path>   write results as JSON to <path> (rewritten after each benchmark)
+ --setup <cmd>          run cmd once before the runs of each command
+ --prepare <cmd>        run cmd before every (warmup and measured) execution
+ --conclude <cmd>       run cmd after every (warmup and measured) execution
+ --cleanup <cmd>        run cmd once after the runs of each command
+                            hooks run through the platform shell, e.g.
+                            --prepare 'sync; echo 3 > /proc/sys/vm/drop_caches'
  --list-darwin-events   (Darwin-only) lists available CPU performance counters events
 
 ```
@@ -78,6 +84,24 @@ commands survive a later failure.
 other nine entries for brevity) and states each unit. Metrics the platform cannot
 measure are omitted. Raw `samples` keep their run order and use base units:
 `wall_time` in nanoseconds, `peak_rss` in bytes and the rest are event counts.
+
+## Hooks
+
+Four options run extra commands around the benchmarked command:
+
+- `--setup <cmd>` once before the runs of each command,
+- `--prepare <cmd>` before every (warmup and measured) execution,
+- `--conclude <cmd>` after every (warmup and measured) execution,
+- `--cleanup <cmd>` once after the runs of each command, also on failure.
+
+Hooks run through the platform shell (`sh -c` on Unix, `cmd /C` on Windows),
+unlike the benchmarked command, so they can use redirections and chaining. A
+failing hook aborts the run. Their time counts towards `--duration` but never
+enters the statistics. Example benchmarking with cold filesystem caches:
+
+```sh
+sudo poop --prepare 'sync; echo 3 > /proc/sys/vm/drop_caches' 'grep -R TODO src'
+```
 
 ## Building from Source
 

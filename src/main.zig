@@ -22,6 +22,12 @@ const usage_text =
     \\                            available options: 'auto', 'never', 'ansi'
     \\ -f, --allow-failures   (default: false) compare performance if a non-zero exit code is returned
     \\ --export-json <path>   write results as JSON to <path> (rewritten after each benchmark)
+    \\ --setup <cmd>          run cmd once before the runs of each command
+    \\ --prepare <cmd>        run cmd before every (warmup and measured) execution
+    \\ --conclude <cmd>       run cmd after every (warmup and measured) execution
+    \\ --cleanup <cmd>        run cmd once after the runs of each command
+    \\                            hooks run through the platform shell, e.g.
+    \\                            --prepare 'sync; echo 3 > /proc/sys/vm/drop_caches'
     \\ --list-darwin-events   (Darwin-only) lists available CPU performance counters events
     \\
 ;
@@ -132,6 +138,18 @@ const ColorMode = enum {
     ansi,
 };
 
+/// Commands run around the benchmarked command, through a shell.
+const Hooks = struct {
+    /// Once before the runs of each command.
+    setup: ?[]const u8 = null,
+    /// Before every (warmup and measured) execution.
+    prepare: ?[]const u8 = null,
+    /// After every (warmup and measured) execution.
+    conclude: ?[]const u8 = null,
+    /// Once after the runs of each command, also on failure.
+    cleanup: ?[]const u8 = null,
+};
+
 pub fn main(init: std.process.Init.Minimal) !void {
     const gpa = std.heap.c_allocator;
     var arena_instance = std.heap.ArenaAllocator.init(gpa);
@@ -161,6 +179,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var min_runs: ?u64 = null;
     var max_runs: ?u64 = null;
     var warmup_runs: u64 = 0;
+    var hooks: Hooks = .{};
 
     var arg_i: usize = 1;
     while (arg_i < args.len) : (arg_i += 1) {
@@ -214,6 +233,14 @@ pub fn main(init: std.process.Init.Minimal) !void {
             allow_failures = true;
         } else if (std.mem.eql(u8, arg, "--export-json")) {
             export_json_path = optionValue(args, &arg_i, arg, "a file path");
+        } else if (std.mem.eql(u8, arg, "--setup")) {
+            hooks.setup = optionValue(args, &arg_i, arg, "a command");
+        } else if (std.mem.eql(u8, arg, "--prepare")) {
+            hooks.prepare = optionValue(args, &arg_i, arg, "a command");
+        } else if (std.mem.eql(u8, arg, "--conclude")) {
+            hooks.conclude = optionValue(args, &arg_i, arg, "a command");
+        } else if (std.mem.eql(u8, arg, "--cleanup")) {
+            hooks.cleanup = optionValue(args, &arg_i, arg, "a command");
         } else if (std.mem.eql(u8, arg, "--list-darwin-events")) {
             switch (native_os) {
                 .macos => {
@@ -280,6 +307,14 @@ pub fn main(init: std.process.Init.Minimal) !void {
     });
 
     for (commands.items, 1..) |*command, command_n| {
+        try runHook(io, hooks.setup, "setup");
+        // The deferred cleanup is the best-effort path for errors; the
+        // explicit one below (or in abortWithCleanup) covers the rest.
+        var cleanup_pending = true;
+        defer {
+            if (cleanup_pending) runHook(io, hooks.cleanup, "cleanup") catch {};
+        }
+
         // Warmup runs are measured but discarded; they only warm caches.
         if (warmup_runs > 0) {
             if (terminal.mode != .no_color) bar.estimate = warmup_runs;
@@ -287,10 +322,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
             while (warmup_i < warmup_runs) : (warmup_i += 1) {
                 if (terminal.mode != .no_color) try bar.render(io);
 
+                try runHook(io, hooks.prepare, "prepare");
                 var stderr_buffer: [4096]u8 = undefined;
                 var w = std.Io.Writer.fixed(&stderr_buffer);
                 var discarded: ?usize = null;
                 const term = try perf.measure(command.argv, &w, &discarded);
+                try runHook(io, hooks.conclude, "conclude");
 
                 switch (term) {
                     .exited => |code| {
@@ -301,14 +338,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
                                 code,
                                 w.buffered(),
                             });
-                            perf.deinit();
-                            std.process.exit(1);
+                            abortWithCleanup(io, hooks, &perf);
                         }
                     },
                     else => {
                         std.debug.print("error: Warmup command '{s}' terminated unexpectedly\n", .{command.raw_cmd});
-                        perf.deinit();
-                        std.process.exit(1);
+                        abortWithCleanup(io, hooks, &perf);
                     },
                 }
 
@@ -333,10 +368,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
         )) : (sample_index += 1) {
             if (terminal.mode != .no_color) try bar.render(io);
 
+            try runHook(io, hooks.prepare, "prepare");
             var stderr_buffer: [4096]u8 = undefined;
             var w = std.Io.Writer.fixed(&stderr_buffer);
             var discarded: ?usize = null;
             const term = try perf.measure(command.argv, &w, &discarded);
+            try runHook(io, hooks.conclude, "conclude");
 
             switch (term) {
                 .exited => |code| {
@@ -367,17 +404,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
                                 .{w.buffered()},
                             );
                         }
-                        // `std.process.exit` skips defers, so release the
-                        // performance counters explicitly (on macOS they
-                        // would stay configured and block the next run).
-                        perf.deinit();
-                        std.process.exit(1);
+                        abortWithCleanup(io, hooks, &perf);
                     }
                 },
                 else => {
                     std.debug.print("error: terminated unexpectedly\n", .{});
-                    perf.deinit();
-                    std.process.exit(1);
+                    abortWithCleanup(io, hooks, &perf);
                 },
             }
 
@@ -482,10 +514,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
         if (export_json_path) |path| {
             json_export.writeJsonFile(io, arena, path, commands.items[0..command_n]) catch |err| {
                 std.debug.print("error: unable to write JSON export to '{s}': {t}\n", .{ path, err });
-                perf.deinit();
-                std.process.exit(1);
+                abortWithCleanup(io, hooks, &perf);
             };
         }
+
+        cleanup_pending = false;
+        try runHook(io, hooks.cleanup, "cleanup");
     }
 
     try stdout_w.flush(); // 💩
@@ -505,6 +539,47 @@ fn optionValue(args: []const []const u8, arg_i: *usize, arg: []const u8, what: [
         std.process.exit(1);
     }
     return args[arg_i.*];
+}
+
+/// Hooks run through the platform shell (unlike benchmarked commands) so they
+/// can use redirections and chaining, e.g.
+/// 'sync; echo 3 > /proc/sys/vm/drop_caches'.
+fn hookArgv(hook: []const u8) [3][]const u8 {
+    return if (builtin.os.tag == .windows)
+        .{ "cmd.exe", "/C", hook }
+    else
+        .{ "sh", "-c", hook };
+}
+
+/// Runs `hook` (if any) through the shell. A failure is reported as
+/// `error.HookFailed` after printing which hook failed.
+fn runHook(io: std.Io, hook: ?[]const u8, kind: []const u8) !void {
+    const hook_command = hook orelse return;
+    const argv = hookArgv(hook_command);
+    var child = try std.process.spawn(io, .{
+        .argv = &argv,
+        .stdin = .inherit,
+        .stdout = .inherit,
+        .stderr = .inherit,
+    });
+    switch (try child.wait(io)) {
+        .exited => |code| if (code != 0) {
+            std.debug.print("error: {s} command failed with exit code {d}: {s}\n", .{ kind, code, hook_command });
+            return error.HookFailed;
+        },
+        else => {
+            std.debug.print("error: {s} command terminated unexpectedly: {s}\n", .{ kind, hook_command });
+            return error.HookFailed;
+        },
+    }
+}
+
+/// Runs the cleanup hook (best effort) and exits. `std.process.exit` skips
+/// defers, so cleanup must happen here on failure paths.
+fn abortWithCleanup(io: std.Io, hooks: Hooks, perf: *Perf) noreturn {
+    runHook(io, hooks.cleanup, "cleanup") catch {};
+    perf.deinit();
+    std.process.exit(1);
 }
 
 /// Parses a decimal count for option `arg`, exiting with a message on failure.
@@ -877,6 +952,19 @@ fn testSample(wall_time: u64) Sample {
         .branch_misses = 0,
         .peak_rss = 0,
     };
+}
+
+test "hookArgv keeps the hook as a single shell argument" {
+    const hook = "sync; echo 3 > /proc/sys/vm/drop_caches";
+    const argv = hookArgv(hook);
+    try std.testing.expectEqualStrings(hook, argv[2]);
+    if (builtin.os.tag == .windows) {
+        try std.testing.expectEqualStrings("cmd.exe", argv[0]);
+        try std.testing.expectEqualStrings("/C", argv[1]);
+    } else {
+        try std.testing.expectEqualStrings("sh", argv[0]);
+        try std.testing.expectEqualStrings("-c", argv[1]);
+    }
 }
 
 test "cpuTimes converts rusage timevals to nanoseconds" {
