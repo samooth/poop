@@ -3,6 +3,7 @@ const assert = std.debug.assert;
 const progress = @import("./progress.zig");
 const json_export = @import("./export.zig");
 const platform = @import("./platform.zig");
+const param = @import("./parameters.zig");
 const MAX_SAMPLES = 10000;
 const builtin = @import("builtin");
 const native_os = builtin.os.tag;
@@ -18,6 +19,12 @@ const usage_text =
     \\ --min-runs <n>         (default: 3) minimum samples per command
     \\ --max-runs <n>         (default: 10000) maximum samples per command
     \\ -w, --warmup <n>       (default: 0) unmeasured runs before sampling (e.g. to warm caches)
+    \\ -P, --parameter-scan <var> <min> <max>
+    \\                        benchmark {var} from min to max; repeat to combine parameters
+    \\ -D, --parameter-step-size <n>
+    \\                        (default: 1) step for --parameter-scan
+    \\ -L, --parameter-list <var> <a,b,c>
+    \\                        benchmark {var} for each comma-separated value
     \\ --color <when>         (default: auto) color output mode
     \\                            available options: 'auto', 'never', 'ansi'
     \\ -f, --allow-failures   (default: false) compare performance if a non-zero exit code is returned
@@ -254,26 +261,16 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var warmup_runs: u64 = 0;
     var hooks: Hooks = .{};
     var debug_mode = false;
+    var parameters: std.ArrayList(param.Parameter) = .empty;
+    var parameter_step: f64 = 1;
+    var parameter_step_text: ?[]const u8 = null;
+    var command_templates: std.ArrayList([]const u8) = .empty;
 
     var arg_i: usize = 1;
     while (arg_i < args.len) : (arg_i += 1) {
         const arg = args[arg_i];
         if (!std.mem.startsWith(u8, arg, "-")) {
-            var cmd_argv: std.ArrayList([]const u8) = .empty;
-            parseCmd(arena, &cmd_argv, arg) catch |err| {
-                std.debug.print("invalid command '{s}': {s}\n", .{ arg, @errorName(err) });
-                std.process.exit(1);
-            };
-            if (cmd_argv.items.len == 0) {
-                std.debug.print("empty command: '{s}'\n", .{arg});
-                std.process.exit(1);
-            }
-            try commands.append(arena, .{
-                .raw_cmd = arg,
-                .argv = try cmd_argv.toOwnedSlice(arena),
-                .measurements = undefined,
-                .sample_count = undefined,
-            });
+            try command_templates.append(arena, arg);
         } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             try stdout_w.writeAll(usage_text);
             try stdout_w.flush();
@@ -293,6 +290,38 @@ pub fn main(init: std.process.Init.Minimal) !void {
             max_runs = parseCount(arg, optionValue(args, &arg_i, arg, "a run count"));
         } else if (std.mem.eql(u8, arg, "-w") or std.mem.eql(u8, arg, "--warmup")) {
             warmup_runs = parseCount(arg, optionValue(args, &arg_i, arg, "a run count"));
+        } else if (std.mem.eql(u8, arg, "-P") or std.mem.eql(u8, arg, "--parameter-scan")) {
+            const name = optionValue(args, &arg_i, arg, "a name, minimum and maximum");
+            const min_text = optionValue(args, &arg_i, arg, "a minimum");
+            const max_text = optionValue(args, &arg_i, arg, "a maximum");
+            const min = parseFloat(arg, min_text);
+            const max = parseFloat(arg, max_text);
+            if (min > max) {
+                std.debug.print("--parameter-scan minimum {s} is greater than maximum {s}\n", .{ min_text, max_text });
+                std.process.exit(1);
+            }
+            try parameters.append(arena, .{ .scan = .{
+                .name = name,
+                .min = min,
+                .max = max,
+                .decimals = @max(param.decimalPlaces(min_text), param.decimalPlaces(max_text)),
+            } });
+        } else if (std.mem.eql(u8, arg, "-D") or std.mem.eql(u8, arg, "--parameter-step-size")) {
+            parameter_step_text = optionValue(args, &arg_i, arg, "a step size");
+            parameter_step = parseFloat(arg, parameter_step_text.?);
+        } else if (std.mem.eql(u8, arg, "-L") or std.mem.eql(u8, arg, "--parameter-list")) {
+            const name = optionValue(args, &arg_i, arg, "a name and a value list");
+            const values_text = optionValue(args, &arg_i, arg, "a value list");
+            var values: std.ArrayList([]const u8) = .empty;
+            var it = std.mem.splitScalar(u8, values_text, ',');
+            while (it.next()) |value| {
+                if (value.len != 0) try values.append(arena, value);
+            }
+            if (values.items.len == 0) {
+                std.debug.print("empty value list for parameter '{s}'\n", .{name});
+                std.process.exit(1);
+            }
+            try parameters.append(arena, .{ .list = .{ .name = name, .values = try values.toOwnedSlice(arena) } });
         } else if (std.mem.eql(u8, arg, "--color")) {
             const next = optionValue(args, &arg_i, arg, "a mode ('auto', 'never' or 'ansi')");
             if (std.meta.stringToEnum(ColorMode, next)) |when| {
@@ -354,6 +383,52 @@ pub fn main(init: std.process.Init.Minimal) !void {
     if (runs == null and (min_samples == 0 or run_capacity == 0 or min_samples > run_capacity)) {
         std.debug.print("invalid run bounds: --min-runs {d}, --max-runs {d}\n", .{ min_samples, run_capacity });
         std.process.exit(1);
+    }
+
+    // Resolve parameter sweeps: expand {name} placeholders into one command
+    // per parameter combination (combination outer, command inner).
+    if (parameter_step_text) |text| {
+        if (parameters.items.len == 0) {
+            std.debug.print("-D/--parameter-step-size requires -P/--parameter-scan\n", .{});
+            std.process.exit(1);
+        }
+        if (!(parameter_step > 0) or !std.math.isFinite(parameter_step)) {
+            std.debug.print("invalid parameter step size '{s}'\n", .{text});
+            std.process.exit(1);
+        }
+        for (parameters.items) |*parameter| switch (parameter.*) {
+            .scan => |*scan| scan.decimals = @max(scan.decimals, param.decimalPlaces(text)),
+            .list => {},
+        };
+    }
+    for (parameters.items, 0..) |parameter, i| {
+        for (parameters.items[i + 1 ..]) |other| {
+            if (std.mem.eql(u8, parameter.name(), other.name())) {
+                std.debug.print("duplicate parameter name: '{s}'\n", .{parameter.name()});
+                std.process.exit(1);
+            }
+        }
+    }
+
+    for (try param.combinations(arena, parameters.items, parameter_step)) |combination| {
+        for (command_templates.items) |template| {
+            const raw_cmd = try param.substitute(arena, template, combination);
+            var cmd_argv: std.ArrayList([]const u8) = .empty;
+            parseCmd(arena, &cmd_argv, raw_cmd) catch |err| {
+                std.debug.print("invalid command '{s}': {s}\n", .{ raw_cmd, @errorName(err) });
+                std.process.exit(1);
+            };
+            if (cmd_argv.items.len == 0) {
+                std.debug.print("empty command: '{s}'\n", .{raw_cmd});
+                std.process.exit(1);
+            }
+            try commands.append(arena, .{
+                .raw_cmd = raw_cmd,
+                .argv = try cmd_argv.toOwnedSlice(arena),
+                .measurements = undefined,
+                .sample_count = undefined,
+            });
+        }
     }
 
     if (commands.items.len == 0) {
@@ -714,6 +789,14 @@ fn abortWithCleanup(io: std.Io, hooks: Hooks, backend: *Backend) noreturn {
     std.process.exit(1);
 }
 
+/// Parses a decimal number for option `arg`, exiting with a message on failure.
+fn parseFloat(arg: []const u8, value: []const u8) f64 {
+    return std.fmt.parseFloat(f64, value) catch |err| {
+        std.debug.print("unable to parse {s} argument '{s}': {s}\n", .{ arg, value, @errorName(err) });
+        std.process.exit(1);
+    };
+}
+
 /// Parses a decimal count for option `arg`, exiting with a message on failure.
 fn parseCount(arg: []const u8, value: []const u8) u64 {
     return std.fmt.parseInt(u64, value, 10) catch |err| {
@@ -1070,6 +1153,7 @@ test {
     _ = @import("progress.zig");
     _ = @import("export.zig");
     _ = @import("portable.zig");
+    _ = @import("parameters.zig");
     if (comptime native_os == .linux) _ = @import("linux.zig");
 }
 

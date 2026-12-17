@@ -25,6 +25,12 @@ Options:
  --min-runs <n>         (default: 3) minimum samples per command
  --max-runs <n>         (default: 10000) maximum samples per command
  -w, --warmup <n>       (default: 0) unmeasured runs before sampling (e.g. to warm caches)
+ -P, --parameter-scan <var> <min> <max>
+                        benchmark {var} from min to max; repeat to combine parameters
+ -D, --parameter-step-size <n>
+                        (default: 1) step for --parameter-scan
+ -L, --parameter-list <var> <a,b,c>
+                        benchmark {var} for each comma-separated value
  --color <when>         (default: auto) color output mode
                             available options: 'auto', 'never', 'ansi'
  -f, --allow-failures   (default: false) compare performance if a non-zero exit code is returned
@@ -84,6 +90,20 @@ commands survive a later failure.
 other nine entries for brevity) and states each unit. Metrics the platform cannot
 measure are omitted. Raw `samples` keep their run order and use base units:
 `wall_time` in nanoseconds, `peak_rss` in bytes and the rest are event counts.
+
+## Parameter sweeps
+
+`-P`/`--parameter-scan <var> <min> <max>` (with `-D <step>`) and
+`-L`/`--parameter-list <var> <a,b,c>` replace `{var}` in the commands and
+benchmark every combination. Both can be repeated to form the cartesian product:
+
+```sh
+poop -P threads 1 8 -D 1 'make -j {threads}'
+poop -L opt -O0,-O1,-O2,-O3 'zig build-exe main.zig {opt}'
+poop -P size 16 64 -D 16 -L align 1,2 'my-bench {size} {align}'
+```
+
+The first expanded command is the reference for the deltas.
 
 ## Hooks
 

@@ -113,6 +113,19 @@ test "--export-json writes the results of every command" {
     try std.testing.expect(std.mem.indexOf(u8, json, "\"sample_count\":2") != null);
 }
 
+test "parameter sweeps expand the command" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    const result = try run(arena, &.{
+        "--debug-mode", "--runs", "1", "--color", "never", "-P", "n", "1", "3", "sleep 0.0{n}",
+    });
+    try result.expectExit(0);
+    try result.expectStdoutContains("Benchmark 3");
+    try result.expectStdoutContains("sleep 0.03");
+}
+
 test "a failing command aborts the run" {
     var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_instance.deinit();
