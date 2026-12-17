@@ -270,33 +270,34 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var arg_i: usize = 1;
     while (arg_i < args.len) : (arg_i += 1) {
         const arg = args[arg_i];
-        if (!std.mem.startsWith(u8, arg, "-")) {
+        const option = splitOption(arg);
+        if (!std.mem.startsWith(u8, option.name, "-")) {
             try command_templates.append(arena, arg);
-        } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+        } else if (std.mem.eql(u8, option.name, "-h") or std.mem.eql(u8, option.name, "--help")) {
             try stdout_w.writeAll(usage_text);
             try stdout_w.flush();
             return std.process.cleanExit(io);
-        } else if (std.mem.eql(u8, arg, "-d") or std.mem.eql(u8, arg, "--duration")) {
-            const next = optionValue(args, &arg_i, arg, "a duration in milliseconds");
-            const max_ms = parseCount(arg, next);
+        } else if (std.mem.eql(u8, option.name, "-d") or std.mem.eql(u8, option.name, "--duration")) {
+            const next = optionValue(args, &arg_i, option.name, option.inline_value, "a duration in milliseconds");
+            const max_ms = parseCount(option.name, next);
             max_nano_seconds = std.math.mul(u64, std.time.ns_per_ms, max_ms) catch {
                 std.debug.print("duration '{s}' ms is too large\n", .{next});
                 std.process.exit(1);
             };
-        } else if (std.mem.eql(u8, arg, "-r") or std.mem.eql(u8, arg, "--runs")) {
-            runs = parseCount(arg, optionValue(args, &arg_i, arg, "a run count"));
-        } else if (std.mem.eql(u8, arg, "--min-runs")) {
-            min_runs = parseCount(arg, optionValue(args, &arg_i, arg, "a run count"));
-        } else if (std.mem.eql(u8, arg, "--max-runs")) {
-            max_runs = parseCount(arg, optionValue(args, &arg_i, arg, "a run count"));
-        } else if (std.mem.eql(u8, arg, "-w") or std.mem.eql(u8, arg, "--warmup")) {
-            warmup_runs = parseCount(arg, optionValue(args, &arg_i, arg, "a run count"));
-        } else if (std.mem.eql(u8, arg, "-P") or std.mem.eql(u8, arg, "--parameter-scan")) {
-            const name = optionValue(args, &arg_i, arg, "a name, minimum and maximum");
-            const min_text = optionValue(args, &arg_i, arg, "a minimum");
-            const max_text = optionValue(args, &arg_i, arg, "a maximum");
-            const min = parseFloat(arg, min_text);
-            const max = parseFloat(arg, max_text);
+        } else if (std.mem.eql(u8, option.name, "-r") or std.mem.eql(u8, option.name, "--runs")) {
+            runs = parseCount(option.name, optionValue(args, &arg_i, option.name, option.inline_value, "a run count"));
+        } else if (std.mem.eql(u8, option.name, "--min-runs")) {
+            min_runs = parseCount(option.name, optionValue(args, &arg_i, option.name, option.inline_value, "a run count"));
+        } else if (std.mem.eql(u8, option.name, "--max-runs")) {
+            max_runs = parseCount(option.name, optionValue(args, &arg_i, option.name, option.inline_value, "a run count"));
+        } else if (std.mem.eql(u8, option.name, "-w") or std.mem.eql(u8, option.name, "--warmup")) {
+            warmup_runs = parseCount(option.name, optionValue(args, &arg_i, option.name, option.inline_value, "a run count"));
+        } else if (std.mem.eql(u8, option.name, "-P") or std.mem.eql(u8, option.name, "--parameter-scan")) {
+            const name = optionValue(args, &arg_i, option.name, option.inline_value, "a name, minimum and maximum");
+            const min_text = optionValue(args, &arg_i, option.name, null, "a minimum");
+            const max_text = optionValue(args, &arg_i, option.name, null, "a maximum");
+            const min = parseFloat(option.name, min_text);
+            const max = parseFloat(option.name, max_text);
             if (min > max) {
                 std.debug.print("--parameter-scan minimum {s} is greater than maximum {s}\n", .{ min_text, max_text });
                 std.process.exit(1);
@@ -307,12 +308,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 .max = max,
                 .decimals = @max(param.decimalPlaces(min_text), param.decimalPlaces(max_text)),
             } });
-        } else if (std.mem.eql(u8, arg, "-D") or std.mem.eql(u8, arg, "--parameter-step-size")) {
-            parameter_step_text = optionValue(args, &arg_i, arg, "a step size");
-            parameter_step = parseFloat(arg, parameter_step_text.?);
-        } else if (std.mem.eql(u8, arg, "-L") or std.mem.eql(u8, arg, "--parameter-list")) {
-            const name = optionValue(args, &arg_i, arg, "a name and a value list");
-            const values_text = optionValue(args, &arg_i, arg, "a value list");
+        } else if (std.mem.eql(u8, option.name, "-D") or std.mem.eql(u8, option.name, "--parameter-step-size")) {
+            parameter_step_text = optionValue(args, &arg_i, option.name, option.inline_value, "a step size");
+            parameter_step = parseFloat(option.name, parameter_step_text.?);
+        } else if (std.mem.eql(u8, option.name, "-L") or std.mem.eql(u8, option.name, "--parameter-list")) {
+            const name = optionValue(args, &arg_i, option.name, option.inline_value, "a name and a value list");
+            const values_text = optionValue(args, &arg_i, option.name, null, "a value list");
             var values: std.ArrayList([]const u8) = .empty;
             var it = std.mem.splitScalar(u8, values_text, ',');
             while (it.next()) |value| {
@@ -323,8 +324,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 std.process.exit(1);
             }
             try parameters.append(arena, .{ .list = .{ .name = name, .values = try values.toOwnedSlice(arena) } });
-        } else if (std.mem.eql(u8, arg, "--color")) {
-            const next = optionValue(args, &arg_i, arg, "a mode ('auto', 'never' or 'ansi')");
+        } else if (std.mem.eql(u8, option.name, "--color")) {
+            const next = optionValue(args, &arg_i, option.name, option.inline_value, "a mode ('auto', 'never' or 'ansi')");
             if (std.meta.stringToEnum(ColorMode, next)) |when| {
                 color = when;
             } else {
@@ -336,22 +337,22 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 , .{next});
                 std.process.exit(1);
             }
-        } else if (std.mem.eql(u8, arg, "-f") or std.mem.eql(u8, arg, "--allow-failures")) {
+        } else if (std.mem.eql(u8, option.name, "-f") or std.mem.eql(u8, option.name, "--allow-failures")) {
             allow_failures = true;
-        } else if (std.mem.eql(u8, arg, "--export-json")) {
-            export_json_path = optionValue(args, &arg_i, arg, "a file path");
-        } else if (std.mem.eql(u8, arg, "--setup")) {
-            hooks.setup = optionValue(args, &arg_i, arg, "a command");
-        } else if (std.mem.eql(u8, arg, "--prepare")) {
-            hooks.prepare = optionValue(args, &arg_i, arg, "a command");
-        } else if (std.mem.eql(u8, arg, "--conclude")) {
-            hooks.conclude = optionValue(args, &arg_i, arg, "a command");
-        } else if (std.mem.eql(u8, arg, "--cleanup")) {
-            hooks.cleanup = optionValue(args, &arg_i, arg, "a command");
-        } else if (std.mem.eql(u8, arg, "--debug-mode")) {
+        } else if (std.mem.eql(u8, option.name, "--export-json")) {
+            export_json_path = optionValue(args, &arg_i, option.name, option.inline_value, "a file path");
+        } else if (std.mem.eql(u8, option.name, "--setup")) {
+            hooks.setup = optionValue(args, &arg_i, option.name, option.inline_value, "a command");
+        } else if (std.mem.eql(u8, option.name, "--prepare")) {
+            hooks.prepare = optionValue(args, &arg_i, option.name, option.inline_value, "a command");
+        } else if (std.mem.eql(u8, option.name, "--conclude")) {
+            hooks.conclude = optionValue(args, &arg_i, option.name, option.inline_value, "a command");
+        } else if (std.mem.eql(u8, option.name, "--cleanup")) {
+            hooks.cleanup = optionValue(args, &arg_i, option.name, option.inline_value, "a command");
+        } else if (std.mem.eql(u8, option.name, "--debug-mode")) {
             // Hidden: deterministic mock backend used by the integration tests.
             debug_mode = true;
-        } else if (std.mem.eql(u8, arg, "--list-darwin-events")) {
+        } else if (std.mem.eql(u8, option.name, "--list-darwin-events")) {
             switch (native_os) {
                 .macos => {
                     @import("darwin.zig").listAvailableEvents(arena);
@@ -738,15 +739,49 @@ fn parseCmd(arena: std.mem.Allocator, list: *std.ArrayList([]const u8), cmd: []c
     if (token_started) try list.append(arena, try token.toOwnedSlice(arena));
 }
 
-/// Consumes and returns the value of option `arg`, exiting with a usage
-/// error if it is missing.
-fn optionValue(args: []const []const u8, arg_i: *usize, arg: []const u8, what: []const u8) []const u8 {
+const Option = struct {
+    name: []const u8,
+    inline_value: ?[]const u8,
+};
+
+/// Splits `arg` into an option name and an optional inline `=value`.
+fn splitOption(arg: []const u8) Option {
+    if (std.mem.indexOfScalar(u8, arg, '=')) |equals| {
+        return .{ .name = arg[0..equals], .inline_value = arg[equals + 1 ..] };
+    }
+    return .{ .name = arg, .inline_value = null };
+}
+
+/// Returns the value of option `arg`: the inline `=value` if present,
+/// otherwise the next CLI argument. Exits with a usage error if missing.
+fn optionValue(
+    args: []const []const u8,
+    arg_i: *usize,
+    arg: []const u8,
+    inline_value: ?[]const u8,
+    what: []const u8,
+) []const u8 {
+    if (inline_value) |value| return value;
     arg_i.* += 1;
     if (arg_i.* >= args.len) {
         std.debug.print("'{s}' requires {s}.\n{s}", .{ arg, what, usage_text });
         std.process.exit(1);
     }
     return args[arg_i.*];
+}
+
+test "splitOption separates an inline value" {
+    const duration = splitOption("-d=200");
+    try std.testing.expectEqualStrings("-d", duration.name);
+    try std.testing.expectEqualStrings("200", duration.inline_value.?);
+
+    const bare = splitOption("--color");
+    try std.testing.expectEqualStrings("--color", bare.name);
+    try std.testing.expectEqual(@as(?[]const u8, null), bare.inline_value);
+
+    const with_equals_in_value = splitOption("--export-json=a=b.json");
+    try std.testing.expectEqualStrings("--export-json", with_equals_in_value.name);
+    try std.testing.expectEqualStrings("a=b.json", with_equals_in_value.inline_value.?);
 }
 
 /// Hooks run through the platform shell (unlike benchmarked commands) so they
