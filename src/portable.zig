@@ -63,6 +63,11 @@ pub const Perf = struct {
     io: std.Io,
     sample: Sample = undefined,
 
+    pub fn countersAvailable(perf: Perf) bool {
+        _ = perf;
+        return true;
+    }
+
     pub fn init(gpa: std.mem.Allocator, io: std.Io, environ_map: std.process.Environ.Map) !Perf {
         _ = gpa;
         _ = environ_map;

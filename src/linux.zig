@@ -75,11 +75,11 @@ fn closePerfFds(perf_fds: *[perf_measurements.len]fd_t) void {
 /// descriptors. Opening a new group for every run keeps the readings
 /// independent: the kernel accumulates inherited counts in the parent event
 /// and `PERF_EVENT_IOC_RESET` does not reliably clear them.
-fn openPerfFds() ![perf_measurements.len]fd_t {
-    var perf_fds: [perf_measurements.len]fd_t = @splat(-1);
-    errdefer closePerfFds(&perf_fds);
+fn openPerfFds(perf_fds: *[perf_measurements.len]fd_t) !void {
+    errdefer closePerfFds(perf_fds);
 
-    for (perf_measurements, &perf_fds) |measurement, *perf_fd| {
+    for (perf_measurements, 0..) |measurement, i| {
+        const perf_fd = &perf_fds[i];
         var attr: std.os.linux.perf_event_attr = .{
             .type = PERF.TYPE.HARDWARE,
             .config = measurement.config,
@@ -94,12 +94,8 @@ fn openPerfFds() ![perf_measurements.len]fd_t {
                 .enable_on_exec = true,
             },
         };
-        perf_fd.* = std.posix.perf_event_open(&attr, 0, -1, perf_fds[0], PERF.FLAG.FD_CLOEXEC) catch |err| {
-            std.debug.print("unable to open perf event: {t}\n", .{err});
-            return err;
-        };
+        perf_fd.* = try std.posix.perf_event_open(&attr, 0, -1, perf_fds[0], PERF.FLAG.FD_CLOEXEC);
     }
-    return perf_fds;
 }
 
 test "scaleCount compensates for multiplexing" {
@@ -120,6 +116,13 @@ test "scaleCount compensates for multiplexing" {
 pub const Perf = struct {
     io: std.Io,
     sample: Sample = undefined,
+    /// Cleared once the kernel refuses to open the counters; the run then
+    /// continues with the remaining metrics.
+    counters_available: bool = true,
+
+    pub fn countersAvailable(perf: Perf) bool {
+        return perf.counters_available;
+    }
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, environ_map: std.process.Environ.Map) !Perf {
         _ = gpa;
@@ -134,7 +137,16 @@ pub const Perf = struct {
     }
 
     pub fn measure(perf: *Perf, argv: []const []const u8, w: *std.Io.Writer, discarded: *?usize) !std.process.Child.Term {
-        var perf_fds = try openPerfFds();
+        var perf_fds: [perf_measurements.len]fd_t = @splat(-1);
+        if (perf.counters_available) {
+            openPerfFds(&perf_fds) catch |err| {
+                std.debug.print(
+                    "warning: hardware counters unavailable ({t}); reporting the other metrics only\n",
+                    .{err},
+                );
+                perf.counters_available = false;
+            };
+        }
         defer closePerfFds(&perf_fds);
 
         const start = std.Io.Timestamp.now(perf.io, .awake);
@@ -172,17 +184,23 @@ pub const Perf = struct {
         else
             .{ .user = 0, .system = 0, .total = 0 };
 
+        const counters: [perf_measurements.len]u64 = if (perf.counters_available) blk: {
+            var values: [perf_measurements.len]u64 = undefined;
+            for (&values, 0..) |*value, i| value.* = scaleCount(try readPerfFd(perf_fds[i]));
+            break :blk values;
+        } else @splat(0);
+
         perf.sample = .{
             .wall_time = @intCast(duration.toNanoseconds()),
             .user_time = cpu.user,
             .system_time = cpu.system,
             .cpu_time = cpu.total,
             .peak_rss = child.resource_usage_statistics.getMaxRss() orelse 0,
-            .cpu_cycles = scaleCount(try readPerfFd(perf_fds[0])),
-            .instructions = scaleCount(try readPerfFd(perf_fds[1])),
-            .cache_references = scaleCount(try readPerfFd(perf_fds[2])),
-            .cache_misses = scaleCount(try readPerfFd(perf_fds[3])),
-            .branch_misses = scaleCount(try readPerfFd(perf_fds[4])),
+            .cpu_cycles = counters[0],
+            .instructions = counters[1],
+            .cache_references = counters[2],
+            .cache_misses = counters[3],
+            .branch_misses = counters[4],
         };
 
         return term;

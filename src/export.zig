@@ -66,7 +66,7 @@ fn writeCommand(w: *std.Io.Writer, command: Command) !void {
     try w.writeAll(",\"measurements\":{");
     var first = true;
     inline for (structFieldNames(Command.Measurements)) |field_name| {
-        if (comptime platform.supports(field_name)) {
+        if (command.availability.canReport(field_name)) {
             if (!first) try w.writeByte(',');
             first = false;
             try writeString(w, field_name);
@@ -78,7 +78,7 @@ fn writeCommand(w: *std.Io.Writer, command: Command) !void {
     try w.writeAll("},\"samples\":[");
     for (command.samples, 0..) |sample, i| {
         if (i != 0) try w.writeByte(',');
-        try writeSample(w, sample);
+        try writeSample(w, sample, command.availability);
     }
     try w.writeAll("]}");
 }
@@ -90,7 +90,7 @@ pub fn writeCsv(w: *std.Io.Writer, commands: []const Command) !void {
     try w.writeAll("command,metric,unit,mean,std_dev,min,q1,median,q3,max,outliers,sample_count\n");
     for (commands) |command| {
         inline for (structFieldNames(Command.Measurements)) |field_name| {
-            if (comptime platform.supports(field_name)) {
+            if (command.availability.canReport(field_name)) {
                 const m = @field(command.measurements, field_name);
                 try writeCsvString(w, command.raw_cmd);
                 try w.print(",{s},{s},", .{ field_name, @tagName(m.unit) });
@@ -194,11 +194,11 @@ fn writeMeasurement(w: *std.Io.Writer, m: Measurement) !void {
     );
 }
 
-fn writeSample(w: *std.Io.Writer, sample: Sample) !void {
+fn writeSample(w: *std.Io.Writer, sample: Sample, availability: platform.Availability) !void {
     try w.writeByte('{');
     var first = true;
     inline for (structFieldNames(Sample)) |field_name| {
-        if (comptime platform.supports(field_name)) {
+        if (availability.canReport(field_name)) {
             if (!first) try w.writeByte(',');
             first = false;
             try writeString(w, field_name);
@@ -353,6 +353,20 @@ test "writeMarkdownCell escapes pipes and newlines" {
     defer aw.deinit();
     try writeMarkdownCell(&aw.writer, "a|b\nc");
     try std.testing.expectEqualStrings("a\\|b c", aw.written());
+}
+
+test "writeJson omits counters that are unavailable at runtime" {
+    var command = testCommand();
+    command.availability = .{ .counters = false };
+
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try writeJson(&aw.writer, &.{command});
+    const json = aw.written();
+
+    try std.testing.expect(std.mem.indexOf(u8, json, "cpu_cycles") == null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"wall_time\":{\"unit\":\"nanoseconds\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"peak_rss\":{\"unit\":\"bytes\"") != null);
 }
 
 test "writeString escapes JSON special characters" {

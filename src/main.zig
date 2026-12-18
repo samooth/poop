@@ -120,6 +120,14 @@ const Backend = union(enum) {
             .mock => |mock| mock.sample,
         };
     }
+
+    /// What this backend can actually report right now.
+    fn availability(backend: *const Backend) platform.Availability {
+        return switch (backend.*) {
+            .real => |real| .{ .counters = real.countersAvailable() },
+            .mock => .{},
+        };
+    }
 };
 
 pub const Command = struct {
@@ -131,6 +139,9 @@ pub const Command = struct {
     sample_count: usize,
     /// Runs that exited non-zero but were ignored by -f/-i.
     failed_runs: usize = 0,
+    /// Metric availability while this command ran (counters may be denied
+    /// by the kernel at runtime).
+    availability: platform.Availability = .{},
     /// Raw samples in run order, kept for the JSON export and warnings.
     samples: []const Sample = &.{},
 
@@ -728,6 +739,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
         const all_samples = samples_buf[0..sample_index];
 
+        command.availability = backend.availability();
+
         // Keep the raw samples in run order for the export: compute() sorts
         // the sample buffer in place.
         command.samples = try arena.dupe(Sample, all_samples);
@@ -790,7 +803,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             try stdout_w.writeAll("\n");
 
             inline for (structFieldNames(Command.Measurements)) |field_name| {
-                if (comptime platform.supports(field_name)) {
+                if (command.availability.canReport(field_name)) {
                     const measurement = @field(command.measurements, field_name);
                     const first_measurement = if (command_n == 1)
                         null
@@ -1387,6 +1400,7 @@ test {
     // only discovers tests from files analyzed by the test root.
     _ = @import("progress.zig");
     _ = @import("export.zig");
+    _ = @import("platform.zig");
     _ = @import("portable.zig");
     _ = @import("parameters.zig");
     if (comptime native_os == .linux) _ = @import("linux.zig");

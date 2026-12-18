@@ -10,6 +10,9 @@ This command line tool uses Linux's `perf_event_open` / macOS's kperf and kperfd
 multiple commands with a colorful terminal user interface. On other platforms (e.g. Windows) it falls back to wall-clock
 time, CPU time and peak memory, as hardware counters need a kernel driver or ETW there.
 
+If the kernel refuses access to the hardware counters (containers, a restrictive `perf_event_paranoid`, a CPU without
+those events…), poop prints a warning and keeps benchmarking with the remaining metrics.
+
 ![image](https://github.com/andrewrk/poop/assets/106511/6fc9d22b-f95b-46ce-8dc5-d5cecc77c226)
 
 ## Usage

@@ -92,6 +92,11 @@ pub const Perf = struct {
     counter_count: u32,
     sample: Sample = undefined,
 
+    pub fn countersAvailable(perf: Perf) bool {
+        _ = perf;
+        return true;
+    }
+
     pub fn init(gpa: std.mem.Allocator, io: std.Io, environ_map: std.process.Environ.Map) Error!Perf {
         // Once we set the performance counters, we need to unset them even when encountering a SIGINT, etc.
         // If we don't do that, the next time we run the program, the kernel will refuse to re-init
