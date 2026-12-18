@@ -6,21 +6,57 @@ const std = @import("std");
 const builtin = @import("builtin");
 const main = @import("main.zig");
 const Sample = main.Sample;
+const windows = std.os.windows;
 
-/// Hardware counters are only available on Linux and macOS. CPU times come
-/// from rusage, which Windows does not provide (it reports memory counters).
+// Not declared by std.os.windows.kernel32.
+extern "kernel32" fn GetProcessTimes(
+    hProcess: windows.HANDLE,
+    lpCreationTime: *windows.FILETIME,
+    lpExitTime: *windows.FILETIME,
+    lpKernelTime: *windows.FILETIME,
+    lpUserTime: *windows.FILETIME,
+) callconv(.winapi) windows.BOOL;
+
+extern "kernel32" fn DuplicateHandle(
+    hSourceProcessHandle: windows.HANDLE,
+    hSourceHandle: windows.HANDLE,
+    hTargetProcessHandle: windows.HANDLE,
+    lpTargetHandle: *windows.HANDLE,
+    dwDesiredAccess: windows.DWORD,
+    bInheritHandle: windows.BOOL,
+    dwOptions: windows.DWORD,
+) callconv(.winapi) windows.BOOL;
+
+/// Hardware counters are only available on Linux and macOS; everything else
+/// is measured here.
 pub fn supports(comptime metric: []const u8) bool {
-    const always = [_][]const u8{ "wall_time", "peak_rss" };
-    inline for (always) |name| {
+    const supported = [_][]const u8{ "wall_time", "user_time", "system_time", "cpu_time", "peak_rss" };
+    inline for (supported) |name| {
         if (comptime std.mem.eql(u8, name, metric)) return true;
     }
-    if (comptime builtin.os.tag != .windows) {
-        const cpu = [_][]const u8{ "user_time", "system_time", "cpu_time" };
-        inline for (cpu) |name| {
-            if (comptime std.mem.eql(u8, name, metric)) return true;
-        }
-    }
     return false;
+}
+
+/// CPU times of `process` (a process handle), or zero when unavailable.
+fn windowsCpuTimes(process: ?windows.HANDLE) main.CpuTimes {
+    const zero: main.CpuTimes = .{ .user = 0, .system = 0, .total = 0 };
+    const handle = process orelse return zero;
+
+    var creation: windows.FILETIME = undefined;
+    var exit: windows.FILETIME = undefined;
+    var kernel: windows.FILETIME = undefined;
+    var user: windows.FILETIME = undefined;
+    if (!GetProcessTimes(handle, &creation, &exit, &kernel, &user).toBool()) return zero;
+
+    const user_ns = fileTimeToNanoseconds(user);
+    const system_ns = fileTimeToNanoseconds(kernel);
+    return .{ .user = user_ns, .system = system_ns, .total = user_ns + system_ns };
+}
+
+/// FILETIME counts 100 ns intervals.
+fn fileTimeToNanoseconds(file_time: windows.FILETIME) u64 {
+    const ticks = (@as(u64, file_time.dwHighDateTime) << 32) | file_time.dwLowDateTime;
+    return ticks * 100;
 }
 
 pub const Perf = struct {
@@ -48,6 +84,20 @@ pub const Perf = struct {
             .request_resource_usage_statistics = true,
         });
 
+        // On Windows `wait` closes the process handle, but CPU times are only
+        // final once the child has been reaped, so duplicate the handle first.
+        var cpu_handle: ?windows.HANDLE = null;
+        if (comptime builtin.os.tag == .windows) {
+            if (child.id) |process| {
+                const current = windows.GetCurrentProcess();
+                var duplicate: windows.HANDLE = undefined;
+                if (DuplicateHandle(current, process, current, &duplicate, 0, .FALSE, windows.DUPLICATE_SAME_ACCESS).toBool()) {
+                    cpu_handle = duplicate;
+                }
+            }
+        }
+        defer if (cpu_handle) |handle| windows.CloseHandle(handle);
+
         var buffer: [4096]u8 = undefined;
         var child_stderr = child.stderr.?.readerStreaming(perf.io, &buffer);
 
@@ -69,7 +119,7 @@ pub const Perf = struct {
         const duration = start.untilNow(perf.io, .awake);
 
         const cpu: main.CpuTimes = if (comptime builtin.os.tag == .windows)
-            .{ .user = 0, .system = 0, .total = 0 }
+            windowsCpuTimes(cpu_handle)
         else if (child.resource_usage_statistics.rusage) |ru|
             main.cpuTimes(ru)
         else
@@ -92,20 +142,26 @@ pub const Perf = struct {
     }
 };
 
-test "supports wall time and peak memory everywhere, CPU times only on POSIX" {
+test "supports everything but hardware counters" {
     try std.testing.expect(supports("wall_time"));
+    try std.testing.expect(supports("user_time"));
+    try std.testing.expect(supports("system_time"));
+    try std.testing.expect(supports("cpu_time"));
     try std.testing.expect(supports("peak_rss"));
-    if (builtin.os.tag == .windows) {
-        try std.testing.expect(!supports("user_time"));
-        try std.testing.expect(!supports("cpu_time"));
-    } else {
-        try std.testing.expect(supports("user_time"));
-        try std.testing.expect(supports("system_time"));
-        try std.testing.expect(supports("cpu_time"));
-    }
     try std.testing.expect(!supports("cpu_cycles"));
     try std.testing.expect(!supports("instructions"));
     try std.testing.expect(!supports("cache_references"));
     try std.testing.expect(!supports("cache_misses"));
     try std.testing.expect(!supports("branch_misses"));
+}
+
+test "fileTimeToNanoseconds converts 100ns ticks" {
+    try std.testing.expectEqual(
+        @as(u64, 1_000_000_000),
+        fileTimeToNanoseconds(.{ .dwLowDateTime = 10_000_000, .dwHighDateTime = 0 }),
+    );
+    try std.testing.expectEqual(
+        @as(u64, (@as(u64, 1) << 32) * 100),
+        fileTimeToNanoseconds(.{ .dwLowDateTime = 0, .dwHighDateTime = 1 }),
+    );
 }

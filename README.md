@@ -8,7 +8,7 @@ Stop flushing your performance down the drain.
 
 This command line tool uses Linux's `perf_event_open` / macOS's kperf and kperfdata functionality to compare the performance of
 multiple commands with a colorful terminal user interface. On other platforms (e.g. Windows) it falls back to wall-clock
-time and peak memory, as hardware counters need a kernel driver or ETW there.
+time, CPU time and peak memory, as hardware counters need a kernel driver or ETW there.
 
 ![image](https://github.com/andrewrk/poop/assets/106511/6fc9d22b-f95b-46ce-8dc5-d5cecc77c226)
 
