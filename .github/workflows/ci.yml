@@ -86,7 +86,9 @@ jobs:
     - name: Smoke test
       run: |
         ./zig-out/bin/poop.exe --help
-        ./zig-out/bin/poop.exe -d 100 --color never "cmd /c exit 0"
+        ./zig-out/bin/poop.exe -d 100 --color never --export-json "$env:RUNNER_TEMP\poop.json" "cmd /c exit 0"
+        $result = Get-Content "$env:RUNNER_TEMP\poop.json" | ConvertFrom-Json
+        if ($result.results[0].measurements.cpu_time.mean -le 0) { throw "CPU time was not measured" }
 
   build-macos:
     strategy:
