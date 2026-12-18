@@ -96,7 +96,11 @@ pub const Perf = struct {
                 }
             }
         }
-        defer if (cpu_handle) |handle| windows.CloseHandle(handle);
+        defer {
+            if (comptime builtin.os.tag == .windows) {
+                if (cpu_handle) |handle| windows.CloseHandle(handle);
+            }
+        }
 
         var buffer: [4096]u8 = undefined;
         var child_stderr = child.stderr.?.readerStreaming(perf.io, &buffer);
