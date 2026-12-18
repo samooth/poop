@@ -53,6 +53,7 @@ Options:
                             --prepare 'sync; echo 3 > /proc/sys/vm/drop_caches'
  --list-darwin-events   (Darwin-only) lists available CPU performance counters events
  -h, --help             print this help
+ -V, --version          print the version
 
 ```
 

@@ -5,6 +5,7 @@ const json_export = @import("./export.zig");
 const platform = @import("./platform.zig");
 const param = @import("./parameters.zig");
 const MAX_SAMPLES = 10000;
+const version = "0.1.0";
 const builtin = @import("builtin");
 const native_os = builtin.os.tag;
 
@@ -44,6 +45,7 @@ const usage_text =
     \\                            --prepare 'sync; echo 3 > /proc/sys/vm/drop_caches'
     \\ --list-darwin-events   (Darwin-only) lists available CPU performance counters events
     \\ -h, --help             print this help
+    \\ -V, --version          print the version
     \\
 ;
 
@@ -392,6 +394,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
             try command_templates.append(arena, .{ .raw = arg });
         } else if (std.mem.eql(u8, option.name, "-h") or std.mem.eql(u8, option.name, "--help")) {
             try stdout_w.writeAll(usage_text);
+            try stdout_w.flush();
+            return std.process.cleanExit(io);
+        } else if (std.mem.eql(u8, option.name, "-V") or std.mem.eql(u8, option.name, "--version")) {
+            try stdout_w.print("poop {s}\n", .{version});
             try stdout_w.flush();
             return std.process.cleanExit(io);
         } else if (std.mem.eql(u8, option.name, "-d") or std.mem.eql(u8, option.name, "--duration")) {
