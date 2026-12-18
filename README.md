@@ -41,6 +41,10 @@ Options:
                         like -f, or only ignore the comma-separated exit codes
  -n, --command-name <name>
                         label for the commands (once for all, or once per command)
+ --output <where>       measured command output: 'null' (default), 'inherit' or a file path
+ --show-output          show the measured command output (stdout and stderr)
+ --input <where>        measured command input: 'inherit' (default), 'null' or a file path
+ --env <NAME=VALUE>     set an environment variable for the measured command
  --export-json <path>   write results as JSON to <path> (rewritten after each benchmark)
  --export-csv <path>    write one CSV row per command and metric
  --export-markdown <path>

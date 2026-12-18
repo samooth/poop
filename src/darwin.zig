@@ -214,7 +214,13 @@ pub const Perf = struct {
         return event;
     }
 
-    pub fn measure(perf: *Perf, argv: []const []const u8, w: *std.Io.Writer, discarded: *?usize) !std.process.Child.Term {
+    pub fn measure(
+        perf: *Perf,
+        argv: []const []const u8,
+        w: *std.Io.Writer,
+        discarded: *?usize,
+        options: main.RunOptions,
+    ) !std.process.Child.Term {
         _ = discarded;
         var arena_allocator = std.heap.ArenaAllocator.init(perf.gpa);
         defer arena_allocator.deinit();
@@ -243,26 +249,66 @@ pub const Perf = struct {
         const dev_null_fd = try getDevNullFd();
         defer _ = std.c.close(dev_null_fd);
 
-        var stderr_fds: [2]std.posix.fd_t = undefined;
-        switch (std.posix.errno(std.c.pipe(&stderr_fds))) {
-            .SUCCESS => {},
-            else => @panic("TODO"),
+        // Files for --input/--output are opened here and duplicated into the
+        // child, so they can be closed when this function returns.
+        var stdin_file: ?std.Io.File = null;
+        defer if (stdin_file) |file| file.close(perf.io);
+        var stdout_file: ?std.Io.File = null;
+        defer if (stdout_file) |file| file.close(perf.io);
+
+        switch (options.input) {
+            .inherit => try actions.inherit(std.posix.STDIN_FILENO),
+            .ignore => try actions.dup2(dev_null_fd, std.posix.STDIN_FILENO),
+            .file => |path| {
+                const file = try std.Io.Dir.cwd().openFile(perf.io, path, .{});
+                stdin_file = file;
+                try actions.dup2(file.handle, std.posix.STDIN_FILENO);
+            },
         }
-        defer {
-            _ = std.c.close(stderr_fds[0]);
-            _ = std.c.close(stderr_fds[1]);
+        switch (options.output) {
+            .ignore => try actions.dup2(dev_null_fd, std.posix.STDOUT_FILENO),
+            .inherit => try actions.inherit(std.posix.STDOUT_FILENO),
+            .file => |path| {
+                const file = try std.Io.Dir.cwd().createFile(perf.io, path, .{});
+                stdout_file = file;
+                try actions.dup2(file.handle, std.posix.STDOUT_FILENO);
+            },
         }
 
-        try actions.inherit(std.posix.STDIN_FILENO);
-        try actions.dup2(dev_null_fd, std.posix.STDOUT_FILENO);
-        try actions.dup2(stderr_fds[1], std.posix.STDERR_FILENO);
-        try actions.close(stderr_fds[0]);
-        try actions.close(stderr_fds[1]);
+        const stderr_is_pipe = !options.inherit_stderr;
+        var stderr_fds: [2]std.posix.fd_t = undefined;
+        if (stderr_is_pipe) {
+            switch (std.posix.errno(std.c.pipe(&stderr_fds))) {
+                .SUCCESS => {},
+                else => @panic("TODO"),
+            }
+            try actions.dup2(stderr_fds[1], std.posix.STDERR_FILENO);
+            try actions.close(stderr_fds[0]);
+            try actions.close(stderr_fds[1]);
+        } else {
+            try actions.inherit(std.posix.STDERR_FILENO);
+        }
+        defer {
+            if (stderr_is_pipe) {
+                _ = std.c.close(stderr_fds[0]);
+                _ = std.c.close(stderr_fds[1]);
+            }
+        }
 
         const argv_buf = try arena.allocSentinel(?[*:0]u8, argv.len, null);
         for (argv, argv_buf) |arg, *out_arg| out_arg.* = (try arena.dupeSentinel(u8, arg, 0)).ptr;
 
-        const pid = try posix_spawn.spawnp(argv[0], actions, attr, argv_buf, std.c.environ);
+        const envp: ?[*:null]?[*:0]u8 = if (options.environ_map) |map| blk: {
+            const entries = try arena.allocSentinel(?[*:0]u8, map.count(), null);
+            var it = map.iterator();
+            var i: usize = 0;
+            while (it.next()) |entry| : (i += 1) {
+                entries[i] = (try std.fmt.allocPrintSentinel(arena, "{s}={s}", .{ entry.key_ptr.*, entry.value_ptr.* }, 0)).ptr;
+            }
+            break :blk entries;
+        } else std.c.environ;
+
+        const pid = try posix_spawn.spawnp(argv[0], actions, attr, argv_buf, envp);
 
         if (perf.user_info != null) {
             _ = std.c.setegid(0);
@@ -284,16 +330,18 @@ pub const Perf = struct {
 
         const start = std.Io.Timestamp.now(perf.io, .awake);
 
-        var buffer: [4096]u8 = undefined;
-        var plist: [1]std.posix.pollfd = .{
-            .{ .fd = stderr_fds[0], .events = std.posix.POLL.IN, .revents = undefined },
-        };
-        const events_len = try std.posix.poll(&plist, 1000);
-        if (events_len > 0 and
-            plist[0].revents & std.posix.POLL.IN == std.posix.POLL.IN)
-        {
-            const nread = try std.posix.read(stderr_fds[0], &buffer);
-            try w.writeAll(buffer[0..nread]);
+        if (stderr_is_pipe) {
+            var buffer: [4096]u8 = undefined;
+            var plist: [1]std.posix.pollfd = .{
+                .{ .fd = stderr_fds[0], .events = std.posix.POLL.IN, .revents = undefined },
+            };
+            const events_len = try std.posix.poll(&plist, 1000);
+            if (events_len > 0 and
+                plist[0].revents & std.posix.POLL.IN == std.posix.POLL.IN)
+            {
+                const nread = try std.posix.read(stderr_fds[0], &buffer);
+                try w.writeAll(buffer[0..nread]);
+            }
         }
 
         var term: std.process.Child.Term = undefined;

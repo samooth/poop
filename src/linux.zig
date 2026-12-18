@@ -136,7 +136,13 @@ pub const Perf = struct {
         _ = perf;
     }
 
-    pub fn measure(perf: *Perf, argv: []const []const u8, w: *std.Io.Writer, discarded: *?usize) !std.process.Child.Term {
+    pub fn measure(
+        perf: *Perf,
+        argv: []const []const u8,
+        w: *std.Io.Writer,
+        discarded: *?usize,
+        options: main.RunOptions,
+    ) !std.process.Child.Term {
         var perf_fds: [perf_measurements.len]fd_t = @splat(-1);
         if (perf.counters_available) {
             openPerfFds(&perf_fds) catch |err| {
@@ -151,26 +157,34 @@ pub const Perf = struct {
 
         const start = std.Io.Timestamp.now(perf.io, .awake);
 
+        var stdin_file: ?std.Io.File = null;
+        defer if (stdin_file) |file| file.close(perf.io);
+        var stdout_file: ?std.Io.File = null;
+        defer if (stdout_file) |file| file.close(perf.io);
+
         var child = try std.process.spawn(perf.io, .{
             .argv = argv,
-            .stdin = .inherit,
-            .stdout = .ignore,
-            .stderr = .pipe,
+            .stdin = try main.stdioInput(perf.io, options.input, &stdin_file),
+            .stdout = try main.stdioOutput(perf.io, options.output, &stdout_file),
+            .stderr = if (options.inherit_stderr) .inherit else .pipe,
+            .environ_map = options.environ_map,
             .request_resource_usage_statistics = true,
         });
 
-        var buffer: [4096]u8 = undefined;
-        var child_stderr = child.stderr.?.readerStreaming(perf.io, &buffer);
+        if (child.stderr) |stderr| {
+            var buffer: [4096]u8 = undefined;
+            var child_stderr = stderr.readerStreaming(perf.io, &buffer);
 
-        while (true) {
-            _ = child_stderr.interface.stream(w, .unlimited) catch |err| switch (err) {
-                error.ReadFailed => return child_stderr.err.?,
-                error.WriteFailed => {
-                    discarded.* = try child_stderr.interface.discardRemaining();
-                    break;
-                },
-                error.EndOfStream => break,
-            };
+            while (true) {
+                _ = child_stderr.interface.stream(w, .unlimited) catch |err| switch (err) {
+                    error.ReadFailed => return child_stderr.err.?,
+                    error.WriteFailed => {
+                        discarded.* = try child_stderr.interface.discardRemaining();
+                        break;
+                    },
+                    error.EndOfStream => break,
+                };
+            }
         }
 
         const term = child.wait(perf.io) catch |err| {

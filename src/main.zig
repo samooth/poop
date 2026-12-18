@@ -33,6 +33,10 @@ const usage_text =
     \\                        like -f, or only ignore the comma-separated exit codes
     \\ -n, --command-name <name>
     \\                        label for the commands (once for all, or once per command)
+    \\ --output <where>       measured command output: 'null' (default), 'inherit' or a file path
+    \\ --show-output          show the measured command output (stdout and stderr)
+    \\ --input <where>        measured command input: 'inherit' (default), 'null' or a file path
+    \\ --env <NAME=VALUE>     set an environment variable for the measured command
     \\ --export-json <path>   write results as JSON to <path> (rewritten after each benchmark)
     \\ --export-csv <path>    write one CSV row per command and metric
     \\ --export-markdown <path>
@@ -59,9 +63,10 @@ const Perf = platform.Perf;
 const MockPerf = struct {
     sample: Sample = undefined,
 
-    fn measure(mock: *MockPerf, argv: []const []const u8, w: *std.Io.Writer, discarded: *?usize) !std.process.Child.Term {
+    fn measure(mock: *MockPerf, argv: []const []const u8, w: *std.Io.Writer, discarded: *?usize, options: RunOptions) !std.process.Child.Term {
         _ = w;
         _ = discarded;
+        _ = options;
 
         var exit_code: u8 = 0;
         var wall_time: u64 = std.time.ns_per_ms;
@@ -109,10 +114,16 @@ const Backend = union(enum) {
         }
     }
 
-    fn measure(backend: *Backend, argv: []const []const u8, w: *std.Io.Writer, discarded: *?usize) !std.process.Child.Term {
+    fn measure(
+        backend: *Backend,
+        argv: []const []const u8,
+        w: *std.Io.Writer,
+        discarded: *?usize,
+        options: RunOptions,
+    ) !std.process.Child.Term {
         return switch (backend.*) {
-            .real => |*real| real.measure(argv, w, discarded),
-            .mock => |*mock| mock.measure(argv, w, discarded),
+            .real => |*real| real.measure(argv, w, discarded, options),
+            .mock => |*mock| mock.measure(argv, w, discarded, options),
         };
     }
 
@@ -335,6 +346,87 @@ fn printWarnings(arena: std.mem.Allocator, command: Command) !void {
     }
 }
 
+/// Where the measured command's stdout goes.
+const OutputPolicy = union(enum) {
+    /// Discard it (/dev/null).
+    ignore,
+    /// Show it on the terminal.
+    inherit,
+    /// Write it to this file (recreated for every run).
+    file: []const u8,
+};
+
+/// Where the measured command's stdin comes from.
+const InputPolicy = union(enum) {
+    inherit,
+    ignore,
+    file: []const u8,
+};
+
+/// Per-run options for the measured command.
+pub const RunOptions = struct {
+    output: OutputPolicy = .ignore,
+    input: InputPolicy = .inherit,
+    /// Inherit stderr too, instead of capturing it for error messages.
+    inherit_stderr: bool = false,
+    /// Replaces the child environment when set.
+    environ_map: ?*const std.process.Environ.Map = null,
+};
+
+fn outputPolicy(value: []const u8) OutputPolicy {
+    if (std.mem.eql(u8, value, "null")) return .ignore;
+    if (std.mem.eql(u8, value, "inherit")) return .inherit;
+    return .{ .file = value };
+}
+
+fn inputPolicy(value: []const u8) InputPolicy {
+    if (std.mem.eql(u8, value, "inherit")) return .inherit;
+    if (std.mem.eql(u8, value, "null")) return .ignore;
+    return .{ .file = value };
+}
+
+/// The stdio configuration for the measured command's stdin, opening
+/// `opened` when it reads from a file.
+pub fn stdioInput(io: std.Io, input: InputPolicy, opened: *?std.Io.File) !std.process.SpawnOptions.StdIo {
+    return switch (input) {
+        .inherit => .inherit,
+        .ignore => .ignore,
+        .file => |path| blk: {
+            const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+            opened.* = file;
+            break :blk .{ .file = file };
+        },
+    };
+}
+
+/// The stdio configuration for the measured command's stdout, opening
+/// `opened` when it writes to a file.
+pub fn stdioOutput(io: std.Io, output: OutputPolicy, opened: *?std.Io.File) !std.process.SpawnOptions.StdIo {
+    return switch (output) {
+        .ignore => .ignore,
+        .inherit => .inherit,
+        .file => |path| blk: {
+            const file = try std.Io.Dir.cwd().createFile(io, path, .{});
+            opened.* = file;
+            break :blk .{ .file = file };
+        },
+    };
+}
+
+/// Copies `base` and applies the `NAME=VALUE` `assignments` on top.
+fn environWithOverrides(
+    arena: std.mem.Allocator,
+    base: std.process.Environ.Map,
+    assignments: []const []const u8,
+) !std.process.Environ.Map {
+    var map = try base.clone(arena);
+    for (assignments) |assignment| {
+        const equals = std.mem.indexOfScalar(u8, assignment, '=') orelse return error.InvalidAssignment;
+        try map.put(assignment[0..equals], assignment[equals + 1 ..]);
+    }
+    return map;
+}
+
 /// Commands run around the benchmarked command, through a shell.
 const Hooks = struct {
     /// Once before the runs of each command.
@@ -385,6 +477,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var parameter_step_text: ?[]const u8 = null;
     var command_templates: std.ArrayList(CommandTemplate) = .empty;
     var command_names: std.ArrayList([]const u8) = .empty;
+    var output_value: ?[]const u8 = null;
+    var input_value: ?[]const u8 = null;
+    var show_output = false;
+    var env_assignments: std.ArrayList([]const u8) = .empty;
 
     var arg_i: usize = 1;
     while (arg_i < args.len) : (arg_i += 1) {
@@ -473,6 +569,14 @@ pub fn main(init: std.process.Init.Minimal) !void {
             }
         } else if (std.mem.eql(u8, option.name, "-n") or std.mem.eql(u8, option.name, "--command-name")) {
             try command_names.append(arena, optionValue(args, &arg_i, option.name, option.inline_value, "a name"));
+        } else if (std.mem.eql(u8, option.name, "--output")) {
+            output_value = optionValue(args, &arg_i, option.name, option.inline_value, "an output target");
+        } else if (std.mem.eql(u8, option.name, "--input")) {
+            input_value = optionValue(args, &arg_i, option.name, option.inline_value, "an input source");
+        } else if (std.mem.eql(u8, option.name, "--show-output")) {
+            show_output = true;
+        } else if (std.mem.eql(u8, option.name, "--env")) {
+            try env_assignments.append(arena, optionValue(args, &arg_i, option.name, option.inline_value, "a NAME=VALUE assignment"));
         } else if (std.mem.eql(u8, option.name, "--export-json")) {
             export_json_path = optionValue(args, &arg_i, option.name, option.inline_value, "a file path");
         } else if (std.mem.eql(u8, option.name, "--export-csv")) {
@@ -580,6 +684,33 @@ pub fn main(init: std.process.Init.Minimal) !void {
         }
     }
 
+    // Resolve the output/input policies and the environment overrides.
+    if (show_output and output_value != null) {
+        std.debug.print("--show-output cannot be combined with --output\n", .{});
+        std.process.exit(1);
+    }
+    var child_environ: ?std.process.Environ.Map = null;
+    if (env_assignments.items.len != 0) {
+        child_environ = environWithOverrides(arena, environ_map, env_assignments.items) catch |err| switch (err) {
+            error.InvalidAssignment => {
+                std.debug.print("--env expects NAME=VALUE\n", .{});
+                std.process.exit(1);
+            },
+            else => return err,
+        };
+    }
+    const run_options = RunOptions{
+        .output = if (show_output)
+            .inherit
+        else if (output_value) |value|
+            outputPolicy(value)
+        else
+            .ignore,
+        .input = if (input_value) |value| inputPolicy(value) else .inherit,
+        .inherit_stderr = show_output,
+        .environ_map = if (child_environ) |*map| map else null,
+    };
+
     if (commands.items.len == 0) {
         try stdout_w.writeAll(usage_text);
         try stdout_w.flush();
@@ -630,7 +761,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 var stderr_buffer: [4096]u8 = undefined;
                 var w = std.Io.Writer.fixed(&stderr_buffer);
                 var discarded: ?usize = null;
-                const term = try backend.measure(command.argv, &w, &discarded);
+                const term = try backend.measure(command.argv, &w, &discarded, run_options);
                 try runHook(io, hooks.conclude, "conclude");
 
                 switch (term) {
@@ -676,7 +807,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             var stderr_buffer: [4096]u8 = undefined;
             var w = std.Io.Writer.fixed(&stderr_buffer);
             var discarded: ?usize = null;
-            const term = try backend.measure(command.argv, &w, &discarded);
+            const term = try backend.measure(command.argv, &w, &discarded, run_options);
             try runHook(io, hooks.conclude, "conclude");
 
             switch (term) {
@@ -1427,19 +1558,54 @@ fn testSample(wall_time: u64) Sample {
     };
 }
 
+test "output and input policies parse from the CLI text" {
+    try std.testing.expectEqualStrings("ignore", @tagName(outputPolicy("null")));
+    try std.testing.expectEqualStrings("inherit", @tagName(outputPolicy("inherit")));
+    switch (outputPolicy("/tmp/out.txt")) {
+        .file => |path| try std.testing.expectEqualStrings("/tmp/out.txt", path),
+        else => return error.TestUnexpectedResult,
+    }
+
+    try std.testing.expectEqualStrings("inherit", @tagName(inputPolicy("inherit")));
+    try std.testing.expectEqualStrings("ignore", @tagName(inputPolicy("null")));
+    switch (inputPolicy("/tmp/in.txt")) {
+        .file => |path| try std.testing.expectEqualStrings("/tmp/in.txt", path),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "environWithOverrides merges assignments" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var base = std.process.Environ.Map.init(arena);
+    defer base.deinit();
+    try base.put("A", "1");
+    try base.put("B", "2");
+
+    var merged = try environWithOverrides(arena, base, &.{ "B=3", "C=4" });
+    defer merged.deinit();
+    try std.testing.expectEqualStrings("1", merged.get("A").?);
+    try std.testing.expectEqualStrings("3", merged.get("B").?);
+    try std.testing.expectEqualStrings("4", merged.get("C").?);
+
+    try std.testing.expectError(error.InvalidAssignment, environWithOverrides(arena, base, &.{"NOEQUALS"}));
+}
+
 test "MockPerf derives deterministic samples and exit codes" {
     var buffer: [16]u8 = undefined;
     var w = std.Io.Writer.fixed(&buffer);
     var discarded: ?usize = null;
 
     var mock: MockPerf = .{};
-    const term = try mock.measure(&.{ "sleep", "0.01" }, &w, &discarded);
+    const term = try mock.measure(&.{ "sleep", "0.01" }, &w, &discarded, .{});
     try std.testing.expectEqual(@as(u8, 0), term.exited);
     try std.testing.expectEqual(@as(u64, 10 * std.time.ns_per_ms), mock.sample.wall_time);
     try std.testing.expectEqual(@as(u64, 9 * std.time.ns_per_ms), mock.sample.cpu_time);
     try std.testing.expectEqual(mock.sample.user_time + mock.sample.system_time, mock.sample.cpu_time);
 
-    try std.testing.expectEqual(@as(u8, 3), (try mock.measure(&.{ "exit", "3" }, &w, &discarded)).exited);
+    try std.testing.expectEqual(@as(u8, 3), (try mock.measure(&.{ "exit", "3" }, &w, &discarded, .{})).exited);
 }
 
 test "hookArgv keeps the hook as a single shell argument" {
