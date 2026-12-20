@@ -14,7 +14,15 @@ const Result = struct {
 
     fn expectExit(result: Result, code: u8) !void {
         switch (result.term) {
-            .exited => |actual| try std.testing.expectEqual(code, actual),
+            .exited => |actual| {
+                if (actual != code) {
+                    std.debug.print(
+                        "\nunexpected exit {d} (wanted {d})\nstdout: {s}\nstderr: {s}\n",
+                        .{ actual, code, result.stdout, result.stderr },
+                    );
+                }
+                try std.testing.expectEqual(code, actual);
+            },
             else => return error.UnexpectedTermination,
         }
     }
@@ -135,10 +143,25 @@ test "--env sets variables for the measured command" {
     defer arena_instance.deinit();
     const arena = arena_instance.allocator();
 
+    // The command succeeds only if it sees the variable.
     const args: []const []const u8 = if (builtin.os.tag == .windows)
         &.{ "--env", "POOP_TEST=hola", "--show-output", "cmd /C echo %POOP_TEST%" }
     else
-        &.{ "--env", "POOP_TEST=hola", "--show-output", "sh -c \"echo $POOP_TEST\"" };
+        &.{ "--env", "POOP_TEST=hola", "sh -c \"[ \\\"$POOP_TEST\\\" = hola ]\"" };
+
+    const result = try run(arena, args);
+    try result.expectExit(0);
+}
+
+test "--show-output inherits the command output" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    const args: []const []const u8 = if (builtin.os.tag == .windows)
+        &.{ "--show-output", "cmd /C echo hola" }
+    else
+        &.{ "--show-output", "/bin/echo hola" };
 
     const result = try run(arena, args);
     try result.expectExit(0);
