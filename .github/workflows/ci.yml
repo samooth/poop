@@ -36,12 +36,16 @@ jobs:
         ./zig-out/bin/poop --help > /dev/null
         ./zig-out/bin/poop --debug-mode --runs 2 --color never "sleep 0.001" > /dev/null
 
+    - name: Install shells
+      if: matrix.target == 'x86_64-linux'
+      run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh fish
+
     - name: Check shell completions (native)
       if: matrix.target == 'x86_64-linux'
       run: |
         bash -n zig-out/share/bash-completion/completions/poop
-        if command -v zsh > /dev/null; then zsh -n zig-out/share/zsh/site-functions/_poop; fi
-        if command -v fish > /dev/null; then fish -n zig-out/share/fish/vendor_completions.d/poop.fish; fi
+        zsh -n zig-out/share/zsh/site-functions/_poop
+        fish -n zig-out/share/fish/vendor_completions.d/poop.fish
 
     - name: Build for Android (NDK)
       if: matrix.target == 'x86_64-linux'

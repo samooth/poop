@@ -209,6 +209,19 @@ pub inline fn structFieldNames(comptime T: type) []const [:0]const u8 {
     }
 }
 
+/// Compares completion values against the members of enum `T`.
+fn expectEnumValues(actual: []const []const u8, comptime T: type) !void {
+    if (comptime builtin.zig_version.major > 0 or builtin.zig_version.minor >= 17) {
+        const names = @typeInfo(T).@"enum".field_names;
+        try std.testing.expectEqual(names.len, actual.len);
+        inline for (names, 0..) |name, i| try std.testing.expectEqualStrings(name, actual[i]);
+    } else {
+        const fields = @typeInfo(T).@"enum".fields;
+        try std.testing.expectEqual(fields.len, actual.len);
+        inline for (fields, 0..) |field, i| try std.testing.expectEqualStrings(field.name, actual[i]);
+    }
+}
+
 /// The unit of metric `field_name`.
 fn unitFor(comptime field_name: []const u8) Measurement.Unit {
     if (comptime std.mem.eql(u8, field_name, "wall_time") or
