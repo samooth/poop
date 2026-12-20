@@ -51,6 +51,100 @@ fn run(arena: std.mem.Allocator, args: []const []const u8) !Result {
     return .{ .term = try child.wait(io), .stdout = stdout, .stderr = stderr };
 }
 
+/// Asserts that `log` contains exactly `expected` lines (order included),
+/// ignoring line endings and the trailing space cmd.exe may add.
+fn expectLogOrder(log: []const u8, expected: []const []const u8) !void {
+    var lines = std.mem.tokenizeAny(u8, log, "\r\n");
+    for (expected) |want| {
+        const line = lines.next() orelse return error.MissingLine;
+        try std.testing.expectEqualStrings(want, std.mem.trim(u8, line, " "));
+    }
+    try std.testing.expect(lines.next() == null);
+}
+
+test "hooks run in order around each run" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const log_path = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}/hooks.log", .{tmp.sub_path[0..]});
+
+    const result = try run(arena, &.{
+        "--debug-mode",                                                     "--runs",                                                        "1",                                                               "--color",                                                         "never",
+        "--setup",                                                          try std.fmt.allocPrint(arena, "echo setup >> {s}", .{log_path}), "--prepare",                                                       try std.fmt.allocPrint(arena, "echo prepare >> {s}", .{log_path}), "--conclude",
+        try std.fmt.allocPrint(arena, "echo conclude >> {s}", .{log_path}), "--cleanup",                                                     try std.fmt.allocPrint(arena, "echo cleanup >> {s}", .{log_path}), "sleep 0.001",
+    });
+    try result.expectExit(0);
+
+    const log = try tmp.dir.readFileAlloc(std.testing.io, "hooks.log", arena, .limited(1 << 20));
+    try expectLogOrder(log, &.{ "setup", "prepare", "conclude", "cleanup" });
+}
+
+test "--style none suppresses the report but keeps the export" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}/out.json", .{tmp.sub_path[0..]});
+
+    const result = try run(arena, &.{
+        "--debug-mode", "--runs", "1", "--style", "none", "--export-json", path, "sleep 0.001",
+    });
+    try result.expectExit(0);
+    try std.testing.expectEqual(@as(usize, 0), result.stdout.len);
+
+    const json = try tmp.dir.readFileAlloc(std.testing.io, "out.json", arena, .limited(1 << 20));
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"command\":\"sleep 0.001\"") != null);
+}
+
+test "csv and markdown exports are written" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const csv_path = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}/out.csv", .{tmp.sub_path[0..]});
+    const markdown_path = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}/out.md", .{tmp.sub_path[0..]});
+
+    const result = try run(arena, &.{
+        "--debug-mode", "--runs", "1",                 "--color",     "never",
+        "--export-csv", csv_path, "--export-markdown", markdown_path, "sleep 0.001",
+    });
+    try result.expectExit(0);
+
+    const csv = try tmp.dir.readFileAlloc(std.testing.io, "out.csv", arena, .limited(1 << 20));
+    try std.testing.expect(std.mem.startsWith(
+        u8,
+        csv,
+        "command,metric,unit,mean,std_dev,min,q1,median,q3,max,outliers,sample_count\n",
+    ));
+    try std.testing.expect(std.mem.indexOf(u8, csv, "sleep 0.001,wall_time,nanoseconds,") != null);
+
+    const markdown = try tmp.dir.readFileAlloc(std.testing.io, "out.md", arena, .limited(1 << 20));
+    try std.testing.expect(std.mem.indexOf(u8, markdown, "| Command | Mean | σ | Min | Max | Relative |") != null);
+    try std.testing.expect(std.mem.indexOf(u8, markdown, "| sleep 0.001 |") != null);
+}
+
+test "--env sets variables for the measured command" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    const args: []const []const u8 = if (builtin.os.tag == .windows)
+        &.{ "--env", "POOP_TEST=hola", "--show-output", "cmd /C echo %POOP_TEST%" }
+    else
+        &.{ "--env", "POOP_TEST=hola", "--show-output", "sh -c \"echo $POOP_TEST\"" };
+
+    const result = try run(arena, args);
+    try result.expectExit(0);
+    try std.testing.expect(std.mem.indexOf(u8, result.stdout, "hola") != null);
+}
+
 test "--help lists the options and exits successfully" {
     var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_instance.deinit();
