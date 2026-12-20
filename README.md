@@ -196,6 +196,8 @@ zig build
 zig build test
 ```
 
+`zig build` also installs the `poop` man page under the chosen prefix.
+
 ### Android
 
 Cross-compiling for Android needs the NDK, which provides bionic. Point Zig at

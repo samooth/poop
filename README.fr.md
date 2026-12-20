@@ -188,6 +188,8 @@ zig build
 zig build test
 ```
 
+`zig build` installe aussi la page de manuel `poop` sous le préfixe choisi.
+
 ### Android
 
 La compilation croisée pour Android nécessite le NDK, qui fournit bionic. Indiquez-le à Zig avec un petit fichier de

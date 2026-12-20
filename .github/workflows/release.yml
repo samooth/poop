@@ -1,0 +1,78 @@
+name: release
+on:
+  push:
+    tags:
+      - 'v*'
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - { runner: ubuntu-latest, target: x86_64-linux, asset: linux-x86_64, archive: tar.gz }
+        - { runner: ubuntu-latest, target: aarch64-linux, asset: linux-aarch64, archive: tar.gz }
+        - { runner: ubuntu-latest, target: x86-linux, asset: linux-x86, archive: tar.gz }
+        - { runner: ubuntu-latest, target: riscv64-linux, asset: linux-riscv64, archive: tar.gz }
+        - { runner: macos-latest, target: aarch64-macos, asset: macos-aarch64, archive: tar.gz }
+        - { runner: windows-latest, target: x86_64-windows, asset: windows-x86_64, archive: zip }
+    runs-on: ${{ matrix.runner }}
+    steps:
+    - uses: actions/checkout@v4
+    - uses: mlugg/setup-zig@v2
+      with:
+        version: 0.17.0
+
+    - name: Build
+      run: zig build -Doptimize=ReleaseFast -Dtarget=${{ matrix.target }}
+
+    # Keep the binary and the tag from drifting apart.
+    - name: Check that --version matches the tag
+      if: matrix.target == 'x86_64-linux'
+      run: |
+        expected="poop ${GITHUB_REF_NAME#v}"
+        actual="$(./zig-out/bin/poop --version)"
+        if [ "$actual" != "$expected" ]; then
+          echo "::error::$actual does not match the tag $GITHUB_REF_NAME"
+          exit 1
+        fi
+
+    - name: Package (Unix)
+      if: matrix.archive == 'tar.gz'
+      run: |
+        dir="poop-${GITHUB_REF_NAME}-${{ matrix.asset }}"
+        mkdir -p "dist/$dir"
+        cp zig-out/bin/poop "dist/$dir/"
+        cp doc/poop.1 README*.md "dist/$dir/"
+        tar -czf "$dir.tar.gz" -C dist "$dir"
+
+    - name: Package (Windows)
+      if: matrix.archive == 'zip'
+      shell: pwsh
+      run: |
+        $dir = "poop-$env:GITHUB_REF_NAME-${{ matrix.asset }}"
+        New-Item -ItemType Directory -Path "dist/$dir" | Out-Null
+        Copy-Item zig-out/bin/poop.exe "dist/$dir/"
+        Copy-Item doc/poop.1, README*.md "dist/$dir/"
+        Compress-Archive -Path "dist/$dir" -DestinationPath "$dir.zip"
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: ${{ matrix.asset }}
+        path: poop-*
+        if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        path: dist
+        merge-multiple: true
+
+    - name: Publish the GitHub release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes

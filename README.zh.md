@@ -174,6 +174,8 @@ zig build
 zig build test
 ```
 
+`zig build` 还会在指定前缀下安装 `poop` 的 man 手册页。
+
 ### Android
 
 Android 交叉编译需要 NDK（提供 bionic）。通过一个小的 libc 描述文件告诉 Zig 它的位置。`crt_dir` 中的 API 级别必须
