@@ -145,6 +145,16 @@ const Backend = union(enum) {
     }
 };
 
+/// Per-command progress while runs are interleaved.
+const CommandState = struct {
+    sample_index: usize = 0,
+    warmup_done: u64 = 0,
+    /// Sum of this command's measured wall times, used for --duration.
+    elapsed_ns: u64 = 0,
+    finished: bool = false,
+    availability: platform.Availability = .{},
+};
+
 pub const Command = struct {
     raw_cmd: []const u8,
     /// Optional label from --command-name, shown instead of the command line.
@@ -892,26 +902,44 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var backend: Backend = try .init(debug_mode, gpa, io, environ_map);
     defer backend.deinit();
 
-    const samples_buf = try arena.alloc(Sample, std.math.cast(usize, run_capacity) orelse {
+    const capacity = std.math.cast(usize, run_capacity) orelse {
         std.debug.print("too many runs: {d}\n", .{run_capacity});
         std.process.exit(1);
-    });
+    };
+    // One sample buffer and progress state per command, so runs of different
+    // commands can be interleaved.
+    const raw_samples = try arena.alloc([]Sample, commands.items.len);
+    for (raw_samples) |*buffer| buffer.* = try arena.alloc(Sample, capacity);
+    const states = try arena.alloc(CommandState, commands.items.len);
+    for (states) |*state| state.* = .{};
 
-    for (commands.items, 1..) |*command, command_n| {
+    var setup_done: usize = 0;
+    for (commands.items) |*command| {
         try runHook(io, command.hooks.setup, "setup");
-        // The deferred cleanup is the best-effort path for errors; the
-        // explicit one below (or in abortWithCleanup) covers the rest.
-        var cleanup_pending = true;
-        defer {
-            if (cleanup_pending) runHook(io, command.hooks.cleanup, "cleanup") catch {};
+        setup_done += 1;
+    }
+    // The deferred cleanup is the best-effort path for errors; the explicit
+    // one below (or in abortRun) covers the rest.
+    var cleanup_pending = true;
+    defer {
+        if (cleanup_pending) {
+            for (commands.items[0..setup_done]) |command| runHook(io, command.hooks.cleanup, "cleanup") catch {};
         }
+    }
 
-        // Warmup runs are measured but discarded; they only warm caches.
-        if (warmup_runs > 0) {
-            if (interactive) bar.estimate = warmup_runs;
-            var warmup_i: u64 = 0;
-            while (warmup_i < warmup_runs) : (warmup_i += 1) {
-                if (interactive) try bar.render(io);
+    // Warmup runs are measured but discarded; they only warm caches.
+    if (warmup_runs > 0) {
+        while (true) {
+            var ran_any = false;
+            for (commands.items, states) |*command, *state| {
+                if (state.warmup_done >= warmup_runs) continue;
+                ran_any = true;
+
+                if (interactive) {
+                    bar.estimate = warmup_runs;
+                    bar.current = state.warmup_done;
+                    try bar.render(io);
+                }
 
                 try runHook(io, command.hooks.prepare, "prepare");
                 var stderr_buffer: [4096]u8 = undefined;
@@ -929,35 +957,40 @@ pub fn main(init: std.process.Init.Minimal) !void {
                                 code,
                                 w.buffered(),
                             });
-                            abortWithCleanup(io, command.hooks, &backend);
+                            abortRun(io, commands.items[0..setup_done], &backend);
                         }
                     },
                     else => {
                         std.debug.print("error: Warmup command '{s}' terminated unexpectedly\n", .{command.raw_cmd});
-                        abortWithCleanup(io, command.hooks, &backend);
+                        abortRun(io, commands.items[0..setup_done], &backend);
                     },
                 }
 
-                if (interactive) bar.current += 1;
+                state.warmup_done += 1;
             }
-            if (interactive) {
-                try bar.clear(io);
-                bar.current = 0;
-                bar.estimate = 1;
-            }
+            if (!ran_any) break;
         }
+        if (interactive) {
+            try bar.clear(io);
+            bar.current = 0;
+            bar.estimate = 1;
+        }
+    }
 
-        const first_start = std.Io.Timestamp.now(io, .awake);
-        var sample_index: usize = 0;
-        while (needsMoreSamples(
-            runs,
-            sample_index,
-            min_samples,
-            samples_buf.len,
-            @intCast(first_start.untilNow(io, .awake).toNanoseconds()),
-            max_nano_seconds,
-        )) : (sample_index += 1) {
-            if (interactive) try bar.render(io);
+    // Alternate one run per unfinished command so drift (thermal, load)
+    // affects all of them equally. Each command stops on its own criterion,
+    // using the wall time it actually spent.
+    var remaining: usize = commands.items.len;
+    while (remaining > 0) {
+        for (commands.items, states, 0..) |*command, *state, index| {
+            if (state.finished) continue;
+            if (!needsMoreSamples(runs, state.sample_index, min_samples, capacity, state.elapsed_ns, max_nano_seconds)) {
+                state.finished = true;
+                remaining -= 1;
+                continue;
+            }
+
+            if (interactive) try renderProgress(io, &bar, states, runs, min_samples, run_capacity, max_nano_seconds);
 
             try runHook(io, command.hooks.prepare, "prepare");
             var stderr_buffer: [4096]u8 = undefined;
@@ -970,10 +1003,9 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 .exited => |code| {
                     if (code != 0 and failure_policy.shouldIgnore(code)) command.failed_runs += 1;
                     if (code != 0 and !failure_policy.shouldIgnore(code)) {
-                        if (interactive)
-                            bar.clear(io) catch {};
+                        if (interactive) bar.clear(io) catch {};
                         std.debug.print("\nerror: Benchmark {d} command '{s}' failed with exit code {d}:\n", .{
-                            command_n,
+                            index + 1,
                             command.raw_cmd,
                             code,
                         });
@@ -996,46 +1028,40 @@ pub fn main(init: std.process.Init.Minimal) !void {
                                 .{w.buffered()},
                             );
                         }
-                        abortWithCleanup(io, command.hooks, &backend);
+                        abortRun(io, commands.items[0..setup_done], &backend);
                     }
                 },
                 else => {
                     std.debug.print("error: terminated unexpectedly\n", .{});
-                    abortWithCleanup(io, command.hooks, &backend);
+                    abortRun(io, commands.items[0..setup_done], &backend);
                 },
             }
 
-            samples_buf[sample_index] = backend.sample();
-
-            if (interactive) {
-                bar.estimate = if (runs) |count|
-                    count
-                else est_total: {
-                    const cur_samples: u64 = sample_index + 1;
-                    const ns_per_sample: u64 = @intCast(@divTrunc((first_start.untilNow(io, .awake).toNanoseconds()), cur_samples));
-                    const estimate = if (ns_per_sample == 0)
-                        run_capacity
-                    else
-                        std.math.divCeil(u64, max_nano_seconds, ns_per_sample) catch unreachable;
-                    break :est_total @min(run_capacity, @max(cur_samples, estimate, min_samples));
-                };
-                bar.current += 1;
-            }
+            const sample = backend.sample();
+            raw_samples[index][state.sample_index] = sample;
+            state.sample_index += 1;
+            state.elapsed_ns += sample.wall_time;
+            state.availability = backend.availability();
         }
+    }
 
-        if (interactive) {
-            // reset bar for next command
-            try bar.clear(io);
-            bar.current = 0;
-            bar.estimate = 1;
-        }
+    if (interactive) {
+        try bar.clear(io);
+        bar.current = 0;
+        bar.estimate = 1;
+    }
 
-        const all_samples = samples_buf[0..sample_index];
+    cleanup_pending = false;
+    for (commands.items[0..setup_done]) |command| try runHook(io, command.hooks.cleanup, "cleanup");
 
-        command.availability = backend.availability();
+    // Report every command in order; the first one is the delta reference.
+    for (commands.items, states, 1..) |*command, state, command_n| {
+        const all_samples = raw_samples[command_n - 1][0..state.sample_index];
 
-        // Keep the raw samples in run order for the export: compute() sorts
-        // the sample buffer in place.
+        command.availability = state.availability;
+
+        // Keep the raw samples in run order for the export and warnings:
+        // compute() sorts the sample buffer in place.
         command.samples = try arena.dupe(Sample, all_samples);
 
         inline for (structFieldNames(Sample)) |field_name| {
@@ -1120,19 +1146,16 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
         if (export_json_path) |path| {
             json_export.writeJsonFile(io, arena, path, commands.items[0..command_n]) catch |err|
-                exportFailed(io, command.hooks, &backend, path, err);
+                exportFailed(&backend, path, err);
         }
         if (export_csv_path) |path| {
             json_export.writeCsvFile(io, arena, path, commands.items[0..command_n]) catch |err|
-                exportFailed(io, command.hooks, &backend, path, err);
+                exportFailed(&backend, path, err);
         }
         if (export_markdown_path) |path| {
             json_export.writeMarkdownFile(io, arena, path, commands.items[0..command_n]) catch |err|
-                exportFailed(io, command.hooks, &backend, path, err);
+                exportFailed(&backend, path, err);
         }
-
-        cleanup_pending = false;
-        try runHook(io, command.hooks.cleanup, "cleanup");
     }
 
     try stdout_w.flush(); // 💩
@@ -1325,14 +1348,19 @@ fn runHook(io: std.Io, hook: ?[]const u8, kind: []const u8) !void {
 
 /// Runs the cleanup hook (best effort) and exits. `std.process.exit` skips
 /// defers, so cleanup must happen here on failure paths.
-/// Reports a failed export and exits after cleanup.
-fn exportFailed(io: std.Io, hooks: Hooks, backend: *Backend, path: []const u8, err: anyerror) noreturn {
+/// Reports a failed export and exits. The cleanup hooks already ran.
+fn exportFailed(backend: *Backend, path: []const u8, err: anyerror) noreturn {
     std.debug.print("error: unable to write export to '{s}': {t}\n", .{ path, err });
-    abortWithCleanup(io, hooks, backend);
+    backend.deinit();
+    std.process.exit(1);
 }
 
-fn abortWithCleanup(io: std.Io, hooks: Hooks, backend: *Backend) noreturn {
-    runHook(io, hooks.cleanup, "cleanup") catch {};
+/// Runs every command's cleanup hook (best effort) and exits.
+/// `std.process.exit` skips defers, so it must happen here on failure paths.
+fn abortRun(io: std.Io, commands: []const Command, backend: *Backend) noreturn {
+    for (commands) |command| {
+        runHook(io, command.hooks.cleanup, "cleanup") catch {};
+    }
     backend.deinit();
     std.process.exit(1);
 }
@@ -1360,6 +1388,54 @@ fn needsMoreSamples(runs: ?u64, done: usize, min_runs: u64, capacity: usize, ela
     if (done >= capacity) return false;
     if (runs != null) return true;
     return done < min_runs or elapsed_ns < max_ns;
+}
+
+/// Estimated total runs of `state`, mirroring the per-command logic.
+fn estimateRuns(state: CommandState, runs: ?u64, min_samples: u64, run_capacity: u64, max_nano_seconds: u64) u64 {
+    if (state.finished) return @intCast(state.sample_index);
+    if (runs) |count| return count;
+    const current: u64 = @intCast(state.sample_index);
+    if (current == 0) return min_samples;
+    const ns_per_sample = state.elapsed_ns / current;
+    if (ns_per_sample == 0) return run_capacity;
+    const estimate = std.math.divCeil(u64, max_nano_seconds, ns_per_sample) catch run_capacity;
+    return @min(run_capacity, @max(current, estimate, min_samples));
+}
+
+/// Updates the bar with the overall progress of all commands.
+fn renderProgress(
+    io: std.Io,
+    bar: *progress.ProgressBar,
+    states: []const CommandState,
+    runs: ?u64,
+    min_samples: u64,
+    run_capacity: u64,
+    max_nano_seconds: u64,
+) !void {
+    var current: u64 = 0;
+    var estimate: u64 = 0;
+    for (states) |state| {
+        current += state.sample_index;
+        estimate += estimateRuns(state, runs, min_samples, run_capacity, max_nano_seconds);
+    }
+    bar.current = current;
+    bar.estimate = @max(estimate, current, 1);
+    try bar.render(io);
+}
+
+test "estimateRuns follows runs, duration and capacity" {
+    var state: CommandState = .{};
+    // Exact runs win.
+    try std.testing.expectEqual(@as(u64, 10), estimateRuns(state, 10, 3, 100, 1000));
+    // No samples yet: the minimum.
+    try std.testing.expectEqual(@as(u64, 3), estimateRuns(state, null, 3, 100, 1000));
+    // 200 ns per sample: 5 samples for 1000 ns.
+    state.sample_index = 2;
+    state.elapsed_ns = 400;
+    try std.testing.expectEqual(@as(u64, 5), estimateRuns(state, null, 3, 100, 1000));
+    // A finished command estimates exactly what it ran.
+    state.finished = true;
+    try std.testing.expectEqual(@as(u64, 2), estimateRuns(state, null, 3, 100, 1000));
 }
 
 test "needsMoreSamples honours runs, duration and bounds" {
