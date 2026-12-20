@@ -1,5 +1,7 @@
 # Performance Optimizer Observation Platform
 
+English · [Español](README.es.md) · [Français](README.fr.md) · [中文](README.zh.md)
+
 Stop flushing your performance down the drain.
 
 **NOTE** This is a fork of Andrew Kelley's [poop](https://github.com/andrewrk/poop).
