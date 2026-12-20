@@ -53,6 +53,10 @@ Options:
  --export-csv <path>    write one CSV row per command and metric
  --export-markdown <path>
                         write a Markdown table of wall-clock results
+ --export-asciidoc <path>
+                        write an AsciiDoc table of wall-clock results
+ --export-orgmode <path>
+                        write an org-mode table of wall-clock results
  --setup <cmd>          run cmd once before the runs of each command
  --prepare <cmd>        run cmd before every (warmup and measured) execution
  --conclude <cmd>       run cmd after every (warmup and measured) execution
@@ -114,7 +118,7 @@ Options:
 不同命令的运行是交替进行的，因此负载或温度漂移对它们的影响相同。
 
 `--export-csv <path>` 写出长格式 CSV（每个命令和指标一行，基本单位），`--export-markdown <path>` 写出一个
-Markdown 表格，包含相对于第一个命令的实际耗时统计。两者都和 JSON 导出一样在每次基准测试后重写。
+Markdown 表格，包含相对于第一个命令的实际耗时统计。`--export-asciidoc <path>` 和 `--export-orgmode <path>` 以这些格式写出相同的表格。所有导出都和 JSON 文档一样在每次基准测试后重写。
 
 ## 统计
 

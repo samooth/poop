@@ -54,6 +54,10 @@ Options:
  --export-csv <path>    write one CSV row per command and metric
  --export-markdown <path>
                         write a Markdown table of wall-clock results
+ --export-asciidoc <path>
+                        write an AsciiDoc table of wall-clock results
+ --export-orgmode <path>
+                        write an org-mode table of wall-clock results
  --setup <cmd>          run cmd once before the runs of each command
  --prepare <cmd>        run cmd before every (warmup and measured) execution
  --conclude <cmd>       run cmd after every (warmup and measured) execution
@@ -121,8 +125,9 @@ Las ejecuciones de los distintos comandos se intercalan, así la deriva de
 carga o temperatura les afecta por igual.
 
 `--export-csv <path>` escribe un CSV en formato largo (una fila por comando y métrica, unidades base) y
-`--export-markdown <path>` una tabla Markdown con las estadísticas de tiempo de reloj relativas al primer comando. Ambos
-se reescriben tras cada benchmark, igual que la exportación JSON.
+`--export-markdown <path>` una tabla Markdown con las estadísticas de tiempo de reloj relativas al primer comando. `--export-asciidoc <path>` y `--export-orgmode <path>` escriben la misma
+tabla en esos formatos. Todas las exportaciones se reescriben tras cada
+benchmark, igual que el documento JSON.
 
 ## Estadística
 

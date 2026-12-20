@@ -39,6 +39,14 @@ pub fn writeMarkdownFile(io: std.Io, gpa: std.mem.Allocator, path: []const u8, c
     return writeFile(io, gpa, path, commands, writeMarkdown);
 }
 
+pub fn writeAsciidocFile(io: std.Io, gpa: std.mem.Allocator, path: []const u8, commands: []const Command) !void {
+    return writeFile(io, gpa, path, commands, writeAsciidoc);
+}
+
+pub fn writeOrgmodeFile(io: std.Io, gpa: std.mem.Allocator, path: []const u8, commands: []const Command) !void {
+    return writeFile(io, gpa, path, commands, writeOrgmode);
+}
+
 /// Writes `commands` as a single JSON document with a top-level `results`
 /// array. Samples use base units: nanoseconds, bytes and event counts.
 pub fn writeJson(w: *std.Io.Writer, commands: []const Command) !void {
@@ -136,7 +144,7 @@ pub fn writeMarkdown(w: *std.Io.Writer, commands: []const Command) !void {
     try w.writeAll("| Command | Mean | σ | Min | Max | Relative |\n");
     try w.writeAll("|:--|--:|--:|--:|--:|--:|\n");
 
-    const first_mean = if (commands.len == 0) 0 else commands[0].measurements.wall_time.mean;
+    const reference = firstMean(commands);
     for (commands) |command| {
         const m = command.measurements.wall_time;
 
@@ -155,14 +163,83 @@ pub fn writeMarkdown(w: *std.Io.Writer, commands: []const Command) !void {
         try writeTime(w, @floatFromInt(m.max), unit);
 
         try w.writeAll(" | ");
-        if (first_mean > 0) {
-            const change = (m.mean - first_mean) * 100 / first_mean;
-            try w.print("{s}{d:.1}%", .{ if (change < 0) "-" else "+", @abs(change) });
-        } else {
-            try w.writeAll("N/A");
-        }
+        try writeRelative(w, m.mean, reference);
         try w.writeAll(" |\n");
     }
+}
+
+fn firstMean(commands: []const Command) f64 {
+    return if (commands.len == 0) 0 else commands[0].measurements.wall_time.mean;
+}
+
+fn writeRelative(w: *std.Io.Writer, mean: f64, reference: f64) !void {
+    if (reference > 0) {
+        const change = (mean - reference) * 100 / reference;
+        try w.print("{s}{d:.1}%", .{ if (change < 0) "-" else "+", @abs(change) });
+    } else {
+        try w.writeAll("N/A");
+    }
+}
+
+/// Writes an AsciiDoc table with the wall-clock statistics per command,
+/// relative to the first command.
+pub fn writeAsciidoc(w: *std.Io.Writer, commands: []const Command) !void {
+    try w.writeAll("|===\n| Command | Mean | σ | Min | Max | Relative\n\n");
+    const reference = firstMean(commands);
+    for (commands) |command| {
+        const m = command.measurements.wall_time;
+        const unit = timeUnit(m.mean);
+
+        try w.writeAll("| ");
+        try writeMarkdownCell(w, command.name orelse command.raw_cmd);
+        try w.writeAll("\n| ");
+        try writeTime(w, m.mean, unit);
+        try w.writeAll("\n| ");
+        try writeTime(w, m.std_dev, unit);
+        try w.writeAll("\n| ");
+        try writeTime(w, @floatFromInt(m.min), unit);
+        try w.writeAll("\n| ");
+        try writeTime(w, @floatFromInt(m.max), unit);
+        try w.writeAll("\n| ");
+        try writeRelative(w, m.mean, reference);
+        try w.writeAll("\n\n");
+    }
+    try w.writeAll("|===\n");
+}
+
+/// Writes an org-mode table with the wall-clock statistics per command,
+/// relative to the first command.
+pub fn writeOrgmode(w: *std.Io.Writer, commands: []const Command) !void {
+    try w.writeAll("| Command | Mean | σ | Min | Max | Relative |\n");
+    try w.writeAll("|---------+------+---+-----+-----+----------|\n");
+    const reference = firstMean(commands);
+    for (commands) |command| {
+        const m = command.measurements.wall_time;
+        const unit = timeUnit(m.mean);
+
+        try w.writeAll("| ");
+        try writeOrgCell(w, command.name orelse command.raw_cmd);
+        try w.writeAll(" | ");
+        try writeTime(w, m.mean, unit);
+        try w.writeAll(" | ");
+        try writeTime(w, m.std_dev, unit);
+        try w.writeAll(" | ");
+        try writeTime(w, @floatFromInt(m.min), unit);
+        try w.writeAll(" | ");
+        try writeTime(w, @floatFromInt(m.max), unit);
+        try w.writeAll(" | ");
+        try writeRelative(w, m.mean, reference);
+        try w.writeAll(" |\n");
+    }
+}
+
+/// Org tables cannot hold a literal pipe: use the `\vert` entity.
+fn writeOrgCell(w: *std.Io.Writer, s: []const u8) !void {
+    for (s) |c| switch (c) {
+        '|' => try w.writeAll("\\vert{}"),
+        '\n', '\r' => try w.writeByte(' '),
+        else => try w.writeByte(c),
+    };
 }
 
 fn writeMarkdownCell(w: *std.Io.Writer, s: []const u8) !void {
@@ -356,6 +433,28 @@ test "writeMarkdown writes a table" {
     defer aw.deinit();
     try writeMarkdown(&aw.writer, &.{testCommand()});
 
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        aw.written(),
+        "| true | 1.500 ns | 0.500 ns | 1.000 ns | 4.000 ns | +0.0% |",
+    ) != null);
+}
+
+test "writeAsciidoc writes a table" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try writeAsciidoc(&aw.writer, &.{testCommand()});
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        aw.written(),
+        "| true\n| 1.500 ns\n| 0.500 ns\n| 1.000 ns\n| 4.000 ns\n| +0.0%\n",
+    ) != null);
+}
+
+test "writeOrgmode writes a table" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try writeOrgmode(&aw.writer, &.{testCommand()});
     try std.testing.expect(std.mem.indexOf(
         u8,
         aw.written(),

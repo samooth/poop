@@ -44,6 +44,10 @@ const usage_text =
     \\ --export-csv <path>    write one CSV row per command and metric
     \\ --export-markdown <path>
     \\                        write a Markdown table of wall-clock results
+    \\ --export-asciidoc <path>
+    \\                        write an AsciiDoc table of wall-clock results
+    \\ --export-orgmode <path>
+    \\                        write an org-mode table of wall-clock results
     \\ --setup <cmd>          run cmd once before the runs of each command
     \\ --prepare <cmd>        run cmd before every (warmup and measured) execution
     \\ --conclude <cmd>       run cmd after every (warmup and measured) execution
@@ -615,6 +619,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var export_json_path: ?[]const u8 = null;
     var export_csv_path: ?[]const u8 = null;
     var export_markdown_path: ?[]const u8 = null;
+    var export_asciidoc_path: ?[]const u8 = null;
+    var export_orgmode_path: ?[]const u8 = null;
     var runs: ?u64 = null;
     var min_runs: ?u64 = null;
     var max_runs: ?u64 = null;
@@ -746,6 +752,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
             export_csv_path = optionValue(args, &arg_i, option.name, option.inline_value, "a file path");
         } else if (std.mem.eql(u8, option.name, "--export-markdown")) {
             export_markdown_path = optionValue(args, &arg_i, option.name, option.inline_value, "a file path");
+        } else if (std.mem.eql(u8, option.name, "--export-asciidoc")) {
+            export_asciidoc_path = optionValue(args, &arg_i, option.name, option.inline_value, "a file path");
+        } else if (std.mem.eql(u8, option.name, "--export-orgmode")) {
+            export_orgmode_path = optionValue(args, &arg_i, option.name, option.inline_value, "a file path");
         } else if (std.mem.eql(u8, option.name, "--setup")) {
             try hook_options.setup.append(arena, optionValue(args, &arg_i, option.name, option.inline_value, "a command"));
         } else if (std.mem.eql(u8, option.name, "--prepare")) {
@@ -1174,6 +1184,14 @@ pub fn main(init: std.process.Init.Minimal) !void {
         }
         if (export_markdown_path) |path| {
             json_export.writeMarkdownFile(io, arena, path, commands.items[0..command_n]) catch |err|
+                exportFailed(&backend, path, err);
+        }
+        if (export_asciidoc_path) |path| {
+            json_export.writeAsciidocFile(io, arena, path, commands.items[0..command_n]) catch |err|
+                exportFailed(&backend, path, err);
+        }
+        if (export_orgmode_path) |path| {
+            json_export.writeOrgmodeFile(io, arena, path, commands.items[0..command_n]) catch |err|
                 exportFailed(&backend, path, err);
         }
     }
