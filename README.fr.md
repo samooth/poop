@@ -111,6 +111,9 @@ souci de concision) et indique l'unité de chacune. Les métriques que la platef
 `samples` bruts conservent l'ordre d'exécution et utilisent les unités de base : `wall_time` en nanosecondes,
 `peak_rss` en octets et le reste correspond à des comptages d'événements.
 
+Les exécutions des différentes commandes sont entrelacées, afin que la dérive
+de charge ou de température les affecte toutes également.
+
 `--export-csv <path>` écrit un CSV au format long (une ligne par commande et métrique, unités de base) et
 `--export-markdown <path>` un tableau Markdown avec les statistiques d'horloge relatives à la première commande. Les
 deux sont réécrits après chaque benchmark, comme l'export JSON.

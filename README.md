@@ -111,6 +111,9 @@ other nine entries for brevity) and states each unit. Metrics the platform canno
 measure are omitted. Raw `samples` keep their run order and use base units:
 `wall_time` in nanoseconds, `peak_rss` in bytes and the rest are event counts.
 
+Runs of the different commands are interleaved, so drift in load or
+temperature affects all of them equally.
+
 `--export-csv <path>` writes a long-format CSV (one row per command and metric,
 base units) and `--export-markdown <path>` a Markdown table with the wall-clock
 statistics relative to the first command. Both are rewritten after each

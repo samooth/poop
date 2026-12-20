@@ -111,6 +111,9 @@ e indica la unidad de cada una. Las métricas que la plataforma no puede medir s
 conservan el orden de ejecución y usan unidades base: `wall_time` en nanosegundos, `peak_rss` en bytes y el resto son
 recuentos de eventos.
 
+Las ejecuciones de los distintos comandos se intercalan, así la deriva de
+carga o temperatura les afecta por igual.
+
 `--export-csv <path>` escribe un CSV en formato largo (una fila por comando y métrica, unidades base) y
 `--export-markdown <path>` una tabla Markdown con las estadísticas de tiempo de reloj relativas al primer comando. Ambos
 se reescriben tras cada benchmark, igual que la exportación JSON.
