@@ -108,21 +108,27 @@ fn writeCommand(w: *std.Io.Writer, command: Command) !void {
 
 /// Writes a long-format CSV: one row per command and metric, in base units.
 /// The header is `command,metric,unit,mean,std_dev,min,q1,median,q3,max,
-/// outliers,sample_count`.
+/// outliers,sample_count,available`. Metrics the platform or the kernel
+/// cannot provide still get a row, with empty values and `available=false`,
+/// so the shape of the file does not depend on the environment.
 pub fn writeCsv(w: *std.Io.Writer, commands: []const Command) !void {
-    try w.writeAll("command,metric,unit,mean,std_dev,min,q1,median,q3,max,outliers,sample_count\n");
+    try w.writeAll("command,metric,unit,mean,std_dev,min,q1,median,q3,max,outliers,sample_count,available\n");
     for (commands) |command| {
         inline for (structFieldNames(Command.Measurements)) |field_name| {
+            try writeCsvString(w, command.raw_cmd);
+            try w.print(",{s},", .{field_name});
+
             if (command.availability.canReport(field_name)) {
                 const m = @field(command.measurements, field_name);
-                try writeCsvString(w, command.raw_cmd);
-                try w.print(",{s},{s},", .{ field_name, @tagName(m.unit) });
+                try w.print("{s},", .{@tagName(m.unit)});
                 try writeFloat(w, m.mean);
                 try w.writeByte(',');
                 try writeFloat(w, m.std_dev);
-                try w.print(",{d},{d},{d},{d},{d},{d},{d}\n", .{
+                try w.print(",{d},{d},{d},{d},{d},{d},{d},true\n", .{
                     m.min, m.q1, m.median, m.q3, m.max, m.outlier_count, m.sample_count,
                 });
+            } else {
+                try w.writeAll(",,,,,,,,,,false\n");
             }
         }
     }
@@ -413,10 +419,24 @@ test "writeCsv writes one row per metric" {
     try std.testing.expect(std.mem.startsWith(
         u8,
         csv,
-        "command,metric,unit,mean,std_dev,min,q1,median,q3,max,outliers,sample_count\n",
+        "command,metric,unit,mean,std_dev,min,q1,median,q3,max,outliers,sample_count,available\n",
     ));
-    try std.testing.expect(std.mem.indexOf(u8, csv, "true,wall_time,nanoseconds,1.5,0.5,1,1,2,3,4,1,2\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, csv, "true,peak_rss,bytes,1.5,0.5,1,1,2,3,4,1,2\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, csv, "true,wall_time,nanoseconds,1.5,0.5,1,1,2,3,4,1,2,true\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, csv, "true,peak_rss,bytes,1.5,0.5,1,1,2,3,4,1,2,true\n") != null);
+}
+
+test "writeCsv marks metrics that are unavailable" {
+    var command = testCommand();
+    command.availability = .{ .counters = false };
+
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try writeCsv(&aw.writer, &.{command});
+    const csv = aw.written();
+
+    // Every metric still gets a row, so the file shape is stable.
+    try std.testing.expect(std.mem.indexOf(u8, csv, "true,cpu_cycles,,,,,,,,,,,false\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, csv, "true,wall_time,nanoseconds,1.5,0.5,1,1,2,3,4,1,2,true\n") != null);
 }
 
 test "writeCsvString quotes separators and quotes" {

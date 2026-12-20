@@ -124,7 +124,7 @@ recuentos de eventos.
 Las ejecuciones de los distintos comandos se intercalan, así la deriva de
 carga o temperatura les afecta por igual.
 
-`--export-csv <path>` escribe un CSV en formato largo (una fila por comando y métrica, unidades base) y
+`--export-csv <path>` escribe un CSV en formato largo (una fila por comando y métrica, unidades base; las métricas que el entorno no puede dar mantienen su fila con `available=false` y valores vacíos) y
 `--export-markdown <path>` una tabla Markdown con las estadísticas de tiempo de reloj relativas al primer comando. `--export-asciidoc <path>` y `--export-orgmode <path>` escriben la misma
 tabla en esos formatos. Todas las exportaciones se reescriben tras cada
 benchmark, igual que el documento JSON.

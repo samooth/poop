@@ -117,7 +117,7 @@ Options:
 
 不同命令的运行是交替进行的，因此负载或温度漂移对它们的影响相同。
 
-`--export-csv <path>` 写出长格式 CSV（每个命令和指标一行，基本单位），`--export-markdown <path>` 写出一个
+`--export-csv <path>` 写出长格式 CSV（每个命令和指标一行，基本单位；环境无法提供的指标保留其行，带有 `available=false` 和空值），`--export-markdown <path>` 写出一个
 Markdown 表格，包含相对于第一个命令的实际耗时统计。`--export-asciidoc <path>` 和 `--export-orgmode <path>` 以这些格式写出相同的表格。所有导出都和 JSON 文档一样在每次基准测试后重写。
 
 ## 统计

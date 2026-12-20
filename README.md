@@ -125,7 +125,8 @@ Runs of the different commands are interleaved, so drift in load or
 temperature affects all of them equally.
 
 `--export-csv <path>` writes a long-format CSV (one row per command and metric,
-base units) and `--export-markdown <path>` a Markdown table with the wall-clock
+base units; metrics the environment cannot provide keep their row with
+`available=false` and empty values) and `--export-markdown <path>` a Markdown table with the wall-clock
 statistics relative to the first command. `--export-asciidoc <path>` and `--export-orgmode <path>` write the same
 table in those formats. All exports are rewritten after each benchmark, like
 the JSON document.

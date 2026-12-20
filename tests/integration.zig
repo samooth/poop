@@ -129,7 +129,7 @@ test "csv and markdown exports are written" {
     try std.testing.expect(std.mem.startsWith(
         u8,
         csv,
-        "command,metric,unit,mean,std_dev,min,q1,median,q3,max,outliers,sample_count\n",
+        "command,metric,unit,mean,std_dev,min,q1,median,q3,max,outliers,sample_count,available\n",
     ));
     try std.testing.expect(std.mem.indexOf(u8, csv, "sleep 0.001,wall_time,nanoseconds,") != null);
 

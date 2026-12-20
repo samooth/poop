@@ -124,7 +124,7 @@ souci de concision) et indique l'unité de chacune. Les métriques que la platef
 Les exécutions des différentes commandes sont entrelacées, afin que la dérive
 de charge ou de température les affecte toutes également.
 
-`--export-csv <path>` écrit un CSV au format long (une ligne par commande et métrique, unités de base) et
+`--export-csv <path>` écrit un CSV au format long (une ligne par commande et métrique, unités de base ; les métriques indisponibles dans l'environnement gardent leur ligne avec `available=false` et des valeurs vides) et
 `--export-markdown <path>` un tableau Markdown avec les statistiques d'horloge relatives à la première commande. `--export-asciidoc <path>` et `--export-orgmode <path>` écrivent le même tableau dans ces formats. Tous les exports sont réécrits après chaque benchmark, comme le document JSON.
 
 ## Statistiques
