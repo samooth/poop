@@ -188,7 +188,8 @@ zig build
 zig build test
 ```
 
-`zig build` installe aussi la page de manuel `poop` sous le préfixe choisi.
+`zig build` installe aussi la page de manuel `poop` et les complétions bash,
+zsh et fish sous le préfixe choisi.
 
 ### Android
 

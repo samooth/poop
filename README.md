@@ -196,7 +196,8 @@ zig build
 zig build test
 ```
 
-`zig build` also installs the `poop` man page under the chosen prefix.
+`zig build` also installs the `poop` man page and the bash, zsh and fish
+completions under the chosen prefix.
 
 ### Android
 

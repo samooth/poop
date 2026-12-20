@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const completions = @import("src/completions.zig");
 
 pub fn build(b: *std.Build) void {
     if (builtin.zig_version.major != 0 or builtin.zig_version.minor < 16 or builtin.zig_version.minor > 17) {
@@ -38,6 +39,18 @@ pub fn build(b: *std.Build) void {
 
     b.installArtifact(exe);
     b.installFile("doc/poop.1", "share/man/man1/poop.1");
+
+    // Shell completions, generated from the CLI usage text.
+    const generated = b.addWriteFiles();
+    const bash_completion = generated.add("poop.bash", completions.bash(b.allocator) catch @panic("out of memory"));
+    const zsh_completion = generated.add("_poop", completions.zsh(b.allocator) catch @panic("out of memory"));
+    const fish_completion = generated.add("poop.fish", completions.fish(b.allocator) catch @panic("out of memory"));
+    const install_bash = b.addInstallFileWithDir(bash_completion, .{ .custom = "share/bash-completion/completions" }, "poop");
+    b.getInstallStep().dependOn(&install_bash.step);
+    const install_zsh = b.addInstallFileWithDir(zsh_completion, .{ .custom = "share/zsh/site-functions" }, "_poop");
+    b.getInstallStep().dependOn(&install_zsh.step);
+    const install_fish = b.addInstallFileWithDir(fish_completion, .{ .custom = "share/fish/vendor_completions.d" }, "poop.fish");
+    b.getInstallStep().dependOn(&install_fish.step);
 
     const test_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),

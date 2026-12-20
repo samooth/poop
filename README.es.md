@@ -190,7 +190,8 @@ zig build
 zig build test
 ```
 
-`zig build` instala además la página man de `poop` bajo el prefijo elegido.
+`zig build` instala además la página man de `poop` y las completions de bash,
+zsh y fish bajo el prefijo elegido.
 
 ### Android
 

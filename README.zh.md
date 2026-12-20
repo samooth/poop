@@ -174,7 +174,7 @@ zig build
 zig build test
 ```
 
-`zig build` 还会在指定前缀下安装 `poop` 的 man 手册页。
+`zig build` 还会在指定前缀下安装 `poop` 的 man 手册页以及 bash、zsh 和 fish 补全脚本。
 
 ### Android
 
