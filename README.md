@@ -71,6 +71,9 @@ However, to minimise the fallout of running your commands with `sudo`, `poop` wi
 uid/gid to your user's so that a measured command such as `zig build-exe hello.zig` produces artifacts as your user
 and not as root.
 
+Without `sudo` (or when the counters are unavailable), poop falls back to
+wall-clock time, CPU time and memory.
+
 ## JSON export
 
 `--export-json <path>` writes the results of every finished benchmark to a JSON

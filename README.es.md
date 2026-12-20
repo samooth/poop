@@ -72,6 +72,9 @@ Sin embargo, para minimizar el impacto de ejecutar tus comandos con `sudo`, `poo
 los de tu usuario, de modo que un comando medido como `zig build-exe hello.zig` produce artefactos como tu usuario y no
 como root.
 
+Sin `sudo` (o cuando los contadores no están disponibles), poop recurre al
+tiempo de reloj, tiempo de CPU y memoria.
+
 ## Exportación JSON
 
 `--export-json <path>` escribe los resultados de cada benchmark terminado en un documento JSON. El fichero se reescribe

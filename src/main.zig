@@ -3,6 +3,7 @@ const assert = std.debug.assert;
 const progress = @import("./progress.zig");
 const json_export = @import("./export.zig");
 const platform = @import("./platform.zig");
+const portable = @import("./portable.zig");
 const param = @import("./parameters.zig");
 const MAX_SAMPLES = 10000;
 const version = "0.1.0";
@@ -102,16 +103,29 @@ const MockPerf = struct {
 /// deterministic mock behind `--debug-mode`.
 const Backend = union(enum) {
     real: Perf,
+    /// Generic backend, used on macOS when kperf is unavailable.
+    portable: portable.Perf,
     mock: MockPerf,
 
     fn init(debug_mode: bool, gpa: std.mem.Allocator, io: std.Io, environ_map: std.process.Environ.Map) !Backend {
         if (debug_mode) return .{ .mock = .{} };
+        if (comptime builtin.os.tag == .macos) {
+            const real = Perf.init(gpa, io, environ_map) catch |err| {
+                if (err == error.RootPermissionRequired) {
+                    std.debug.print("warning: hardware counters require root on macOS; reporting the other metrics\n", .{});
+                    return .{ .portable = try portable.Perf.init(gpa, io, environ_map) };
+                }
+                return err;
+            };
+            return .{ .real = real };
+        }
         return .{ .real = try .init(gpa, io, environ_map) };
     }
 
     fn deinit(backend: *Backend) void {
         switch (backend.*) {
             .real => |*real| real.deinit(),
+            .portable => |*portable_backend| portable_backend.deinit(),
             .mock => {},
         }
     }
@@ -125,6 +139,7 @@ const Backend = union(enum) {
     ) !std.process.Child.Term {
         return switch (backend.*) {
             .real => |*real| real.measure(argv, w, discarded, options),
+            .portable => |*portable_backend| portable_backend.measure(argv, w, discarded, options),
             .mock => |*mock| mock.measure(argv, w, discarded, options),
         };
     }
@@ -132,6 +147,7 @@ const Backend = union(enum) {
     fn sample(backend: *const Backend) Sample {
         return switch (backend.*) {
             .real => |real| real.sample,
+            .portable => |portable_backend| portable_backend.sample,
             .mock => |mock| mock.sample,
         };
     }
@@ -140,6 +156,7 @@ const Backend = union(enum) {
     fn availability(backend: *const Backend) platform.Availability {
         return switch (backend.*) {
             .real => |real| .{ .counters = real.countersAvailable() },
+            .portable => .{ .counters = false },
             .mock => .{},
         };
     }

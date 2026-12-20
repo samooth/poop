@@ -139,9 +139,6 @@ test "csv and markdown exports are written" {
 }
 
 test "--env sets variables for the measured command" {
-    // The real macOS backend needs root (kperf); CI covers it with sudo.
-    if (builtin.os.tag == .macos) return error.SkipZigTest;
-
     var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_instance.deinit();
     const arena = arena_instance.allocator();
@@ -157,9 +154,6 @@ test "--env sets variables for the measured command" {
 }
 
 test "--show-output inherits the command output" {
-    // The real macOS backend needs root (kperf); CI covers it with sudo.
-    if (builtin.os.tag == .macos) return error.SkipZigTest;
-
     var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_instance.deinit();
     const arena = arena_instance.allocator();

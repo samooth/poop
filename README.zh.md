@@ -69,6 +69,8 @@ Options:
 （至少我没找到）。不过，为了尽量减少用 `sudo` 运行命令的影响，`poop` 会尽力把有效 uid/gid 设置成你的用户，这样被测量
 的命令（例如 `zig build-exe hello.zig`）会以你的用户而不是 root 生成产物。
 
+在没有 `sudo`（或计数器不可用）时，poop 会退回测量实际耗时、CPU 时间和内存。
+
 ## JSON 导出
 
 `--export-json <path>` 把每个完成的基准测试结果写入一个 JSON 文档。每次基准测试后都会重写该文件，因此之前命令的
