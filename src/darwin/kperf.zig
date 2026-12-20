@@ -433,3 +433,17 @@ pub fn kpc_error(res: c_int) Error!void {
         },
     }
 }
+
+test "KDBG eventid round-trips through its bit fields" {
+    const eventid = KDBG.eventid(DBG.PERF, PERF.KPC, PERF.KPC_DATA_THREAD);
+    try std.testing.expectEqual(DBG.PERF, KDBG.class(eventid));
+    try std.testing.expectEqual(PERF.KPC, KDBG.subclass(eventid));
+    try std.testing.expectEqual(PERF.KPC_DATA_THREAD, KDBG.code(eventid));
+}
+
+test "kernel ABI layouts" {
+    // kd_buf: timestamp, arg1..arg5, debugid, cpuid, _unused. If this
+    // changes, the parsing in darwin.zig must be revisited.
+    try std.testing.expectEqual(@as(usize, 64), @sizeOf(kd_buf));
+    try std.testing.expectEqual(@as(usize, 20), @sizeOf(kd_regtype));
+}

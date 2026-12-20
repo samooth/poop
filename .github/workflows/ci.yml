@@ -105,6 +105,8 @@ jobs:
     - name: Build
       run: zig build -Doptimize=ReleaseSafe
 
+    # The runner has no PMU access, so this validates the portable fallback
+    # and the kperf ABI tests, not kperf itself.
     - name: Run tests
       run: zig build test
 

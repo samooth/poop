@@ -135,7 +135,16 @@ pub const Perf = struct {
         } else null;
 
         var force_attrs: c_int = 0;
-        if (kpc_force_all_ctrs_get(&force_attrs) != 0) return error.RootPermissionRequired;
+        const force_attrs_result = kpc_force_all_ctrs_get(&force_attrs);
+        if (force_attrs_result != 0) {
+            // Not necessarily just "not root": SIP, a VM without PMU access
+            // or an unsupported CPU configuration fail the same way.
+            std.debug.print(
+                "kpc_force_all_ctrs_get failed with {d}: the CPU counters need root and may also be unavailable under SIP or in a VM\n",
+                .{force_attrs_result},
+            );
+            return error.RootPermissionRequired;
+        }
 
         var db_ptr: ?*kpep_db = null;
         try kpep_error(kpep_db_create(null, &db_ptr));

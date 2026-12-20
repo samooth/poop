@@ -114,12 +114,18 @@ const Backend = union(enum) {
     fn init(debug_mode: bool, gpa: std.mem.Allocator, io: std.Io, environ_map: std.process.Environ.Map) !Backend {
         if (debug_mode) return .{ .mock = .{} };
         if (comptime builtin.os.tag == .macos) {
-            const real = Perf.init(gpa, io, environ_map) catch |err| {
-                if (err == error.RootPermissionRequired) {
-                    std.debug.print("warning: hardware counters require root on macOS; reporting the other metrics\n", .{});
+            const real = Perf.init(gpa, io, environ_map) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => {
+                    // Any other failure (permissions, SIP, a VM without PMU
+                    // access, unsupported events) only loses the hardware
+                    // counters; the rest can still be measured.
+                    std.debug.print(
+                        "warning: hardware counters unavailable on macOS ({s}); falling back to wall-clock time, CPU time and memory\n",
+                        .{@errorName(err)},
+                    );
                     return .{ .portable = try portable.Perf.init(gpa, io, environ_map) };
-                }
-                return err;
+                },
             };
             return .{ .real = real };
         }
@@ -1880,6 +1886,10 @@ test {
     _ = @import("portable.zig");
     _ = @import("parameters.zig");
     if (comptime native_os == .linux) _ = @import("linux.zig");
+    if (comptime native_os == .macos) {
+        _ = @import("darwin.zig");
+        _ = @import("darwin/kperf.zig");
+    }
 }
 
 fn testSample(wall_time: u64) Sample {
