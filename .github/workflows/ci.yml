@@ -110,3 +110,6 @@ jobs:
 
     - name: Smoke test
       run: ./zig-out/bin/poop --help > /dev/null
+
+    - name: Smoke test with real counters (needs root for kperf)
+      run: sudo ./zig-out/bin/poop --runs 2 --color never "/usr/bin/true"
