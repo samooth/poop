@@ -885,6 +885,9 @@ pub fn main(init: std.process.Init.Minimal) !void {
     };
     // Whether the progress bar is drawn; --style can decouple it from colour.
     const interactive = style_options.interactive orelse (terminal.mode != .no_color);
+    // The full table is ~146 columns wide; use the compact layout on narrow
+    // terminals (piped output keeps the full one).
+    const compact = (try std.Io.File.stdout().isTty(io)) and progress.getScreenWidth(io, .stdout()) < 146;
 
     var backend: Backend = try .init(debug_mode, gpa, io, environ_map);
     defer backend.deinit();
@@ -1056,36 +1059,43 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
             try terminal.setColor(.bold);
             try stdout_w.writeAll("  measurement");
-            try stdout_w.splatByteAll(' ', 23 - "  measurement".len);
+            var header_position: usize = "  measurement".len;
+            try padTo(stdout_w, report_layout.name, header_position);
+            header_position = report_layout.name;
             try terminal.setColor(.bright_green);
             try stdout_w.writeAll("mean");
-            try terminal.setColor(.reset);
             try terminal.setColor(.bold);
             try stdout_w.writeAll(" ± ");
             try terminal.setColor(.green);
             try stdout_w.writeAll("σ");
+            header_position += "mean ± σ".len - 2; // ± and σ are 2 bytes but one column
             try terminal.setColor(.reset);
 
-            try terminal.setColor(.bold);
-            try stdout_w.splatByteAll(' ', 12);
-            try terminal.setColor(.cyan);
-            try stdout_w.writeAll("min");
-            try terminal.setColor(.reset);
-            try terminal.setColor(.bold);
-            try stdout_w.writeAll(" … ");
-            try terminal.setColor(.magenta);
-            try stdout_w.writeAll("max");
-            try terminal.setColor(.reset);
+            if (!compact) {
+                try terminal.setColor(.bold);
+                try padTo(stdout_w, report_layout.min, header_position);
+                header_position = report_layout.min;
+                try terminal.setColor(.cyan);
+                try stdout_w.writeAll("min");
+                try terminal.setColor(.bold);
+                try stdout_w.writeAll(" … ");
+                try terminal.setColor(.magenta);
+                try stdout_w.writeAll("max");
+                header_position += "min … max".len - 2; // … is 3 bytes but one column
+                try terminal.setColor(.reset);
 
-            try terminal.setColor(.bold);
-            try stdout_w.splatByteAll(' ', 20 - " outliers".len);
-            try terminal.setColor(.bright_yellow);
-            try stdout_w.writeAll("outliers");
-            try terminal.setColor(.reset);
+                try terminal.setColor(.bold);
+                try padTo(stdout_w, report_layout.outliers, header_position);
+                header_position = report_layout.outliers;
+                try terminal.setColor(.bright_yellow);
+                try stdout_w.writeAll("outliers");
+                header_position += "outliers".len;
+                try terminal.setColor(.reset);
+            }
 
             if (commands.items.len >= 2) {
                 try terminal.setColor(.bold);
-                try stdout_w.splatByteAll(' ', 9);
+                try padTo(stdout_w, if (compact) report_layout.compact_delta else report_layout.delta, header_position);
                 try stdout_w.writeAll("delta");
                 try terminal.setColor(.reset);
             }
@@ -1099,7 +1109,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
                         null
                     else
                         @field(commands.items[0].measurements, field_name);
-                    try printMeasurement(terminal, measurement, field_name, first_measurement, commands.items.len);
+                    try printMeasurement(terminal, measurement, field_name, first_measurement, commands.items.len, compact);
                 }
             }
 
@@ -1434,72 +1444,82 @@ pub const Measurement = struct {
     }
 };
 
+/// Columns of the report table. The header and the rows align to them.
+const report_layout = struct {
+    const name = 21;
+    const min = 64;
+    const outliers = 112;
+    const delta = 130;
+    /// Delta column in compact mode (min/max and outliers are omitted).
+    const compact_delta = 52;
+};
+
+/// Pads the line with spaces up to `column`, assuming `position` bytes were
+/// already written.
+fn padTo(w: *std.Io.Writer, column: usize, position: usize) !void {
+    if (column > position) try w.splatByteAll(' ', column - position);
+}
+
 fn printMeasurement(
     terminal: std.Io.Terminal,
     m: Measurement,
     name: []const u8,
     first_m: ?Measurement,
     command_count: usize,
+    compact: bool,
 ) !void {
     const w = terminal.writer;
     try w.print("  {s}", .{name});
+    var position: usize = 2 + name.len;
 
     var buf: [200]u8 = undefined;
     var fbs = std.Io.Writer.fixed(&buf);
-    var count: usize = 0;
 
     const color_enabled = terminal.mode != .no_color;
-    const spaces = 32 - ("  (mean  ):".len + name.len + 2);
-    try w.splatByteAll(' ', spaces);
+
+    try padTo(w, report_layout.name, position);
+    position = report_layout.name;
+
     try terminal.setColor(.bright_green);
-    try printUnit(&fbs, m.mean, m.unit, m.std_dev, color_enabled);
-    try w.writeAll(fbs.buffered());
-    count += fbs.end;
-    fbs.end = 0;
+    position += try printUnit(w, m.mean, m.unit, m.std_dev, color_enabled);
     try terminal.setColor(.reset);
     try w.writeAll(" ± ");
+    position += " ± ".len;
     try terminal.setColor(.green);
-    try printUnit(&fbs, m.std_dev, m.unit, 0, color_enabled);
-    try w.writeAll(fbs.buffered());
-    count += fbs.end;
-    fbs.end = 0;
+    position += try printUnit(w, m.std_dev, m.unit, 0, color_enabled);
     try terminal.setColor(.reset);
 
-    try w.splatByteAll(' ', 64 - ("  measurement      ".len + count + 3));
-    count = 0;
+    if (!compact) {
+        try padTo(w, report_layout.min, position);
+        position = report_layout.min;
 
-    try terminal.setColor(.cyan);
-    try printUnit(&fbs, @floatFromInt(m.min), m.unit, m.std_dev, color_enabled);
-    try w.writeAll(fbs.buffered());
-    count += fbs.end;
-    fbs.end = 0;
-    try terminal.setColor(.reset);
-    try w.writeAll(" … ");
-    try terminal.setColor(.magenta);
-    try printUnit(&fbs, @floatFromInt(m.max), m.unit, m.std_dev, color_enabled);
-    try w.writeAll(fbs.buffered());
-    count += fbs.end;
-    fbs.end = 0;
-    try terminal.setColor(.reset);
+        try terminal.setColor(.cyan);
+        position += try printUnit(w, @floatFromInt(m.min), m.unit, m.std_dev, color_enabled);
+        try terminal.setColor(.reset);
+        try w.writeAll(" … ");
+        position += 3; // ' … ' is 5 bytes but 3 columns
+        try terminal.setColor(.magenta);
+        position += try printUnit(w, @floatFromInt(m.max), m.unit, m.std_dev, color_enabled);
+        try terminal.setColor(.reset);
 
-    try w.splatByteAll(' ', 46 - (count + 1));
-    count = 0;
+        try padTo(w, report_layout.outliers, position);
+        position = report_layout.outliers;
 
-    const outlier_percent = @as(f64, @floatFromInt(m.outlier_count)) / @as(f64, @floatFromInt(m.sample_count)) * 100;
-    if (outlier_percent >= 10)
-        try terminal.setColor(.yellow)
-    else
-        try terminal.setColor(.dim);
-    try fbs.print("{d: >4.0} ({d: >2.0}%)", .{ m.outlier_count, outlier_percent });
-    try w.writeAll(fbs.buffered());
-    count += fbs.end;
-    fbs.end = 0;
-    try terminal.setColor(.reset);
-
-    try w.splatByteAll(' ', 19 - (count + 1));
+        const outlier_percent = @as(f64, @floatFromInt(m.outlier_count)) / @as(f64, @floatFromInt(m.sample_count)) * 100;
+        if (outlier_percent >= 10)
+            try terminal.setColor(.yellow)
+        else
+            try terminal.setColor(.dim);
+        try fbs.print("{d: >4.0} ({d: >2.0}%)", .{ m.outlier_count, outlier_percent });
+        try w.writeAll(fbs.buffered());
+        position += fbs.end;
+        fbs.end = 0;
+        try terminal.setColor(.reset);
+    }
 
     // ratio
     if (command_count > 1) {
+        try padTo(w, if (compact) report_layout.compact_delta else report_layout.delta, position);
         if (first_m) |f| {
             const half = blk: {
                 const z = getStatScore95(m.sample_count + f.sample_count - 2);
@@ -1545,7 +1565,6 @@ fn printMeasurement(
             }
             try fbs.print("{d: >5.1}% ± {d: >4.1}%", .{ @abs(diff_mean_percent), half });
             try w.writeAll(fbs.buffered());
-            count += fbs.end;
             fbs.end = 0;
         } else {
             try terminal.setColor(.dim);
@@ -1570,7 +1589,9 @@ fn printNum3SigFigs(w: anytype, num: f64) !void {
     }
 }
 
-fn printUnit(w: anytype, x: f64, unit: Measurement.Unit, std_dev: f64, color_enabled: bool) !void {
+/// Writes `x` with its unit and returns the number of visible bytes written
+/// (colour escapes are not counted).
+fn printUnit(w: anytype, x: f64, unit: Measurement.Unit, std_dev: f64, color_enabled: bool) !usize {
     _ = std_dev; // TODO something useful with this
     const num = x;
     var val: f64 = 0;
@@ -1612,12 +1633,17 @@ fn printUnit(w: anytype, x: f64, unit: Measurement.Unit, std_dev: f64, color_ena
             .bytes => "  ",
         };
     }
-    try printNum3SigFigs(w, val);
+    var num_buf: [64]u8 = undefined;
+    var num_writer = std.Io.Writer.fixed(&num_buf);
+    try printNum3SigFigs(&num_writer, val);
+    try w.writeAll(num_writer.buffered());
+
     if (color_enabled) {
         try w.print("{s}{s}{s}", .{ color, ustr, progress.EscapeCodes.reset });
     } else {
         try w.writeAll(ustr);
     }
+    return num_writer.end + ustr.len;
 }
 
 // Gets either the T or Z score for 95% confidence.

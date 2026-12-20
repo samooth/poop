@@ -114,6 +114,11 @@ base units) and `--export-markdown <path>` a Markdown table with the wall-clock
 statistics relative to the first command. Both are rewritten after each
 benchmark, like the JSON export.
 
+## Compact layout
+
+On terminals narrower than the full table (~146 columns) the report drops the
+`min … max` and `outliers` columns; piped output keeps the full layout.
+
 ## Warnings
 
 After each benchmark, poop may print hints to stderr: when the first run looks
