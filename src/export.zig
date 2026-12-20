@@ -42,7 +42,7 @@ pub fn writeMarkdownFile(io: std.Io, gpa: std.mem.Allocator, path: []const u8, c
 /// Writes `commands` as a single JSON document with a top-level `results`
 /// array. Samples use base units: nanoseconds, bytes and event counts.
 pub fn writeJson(w: *std.Io.Writer, commands: []const Command) !void {
-    try w.writeAll("{\"results\":[");
+    try w.writeAll("{\"version\":1,\"results\":[");
     for (commands, 0..) |command, i| {
         if (i != 0) try w.writeByte(',');
         try writeCommand(w, command);
@@ -53,6 +53,21 @@ pub fn writeJson(w: *std.Io.Writer, commands: []const Command) !void {
 fn writeCommand(w: *std.Io.Writer, command: Command) !void {
     try w.writeAll("{\"command\":");
     try writeString(w, command.raw_cmd);
+
+    if (command.name) |name| {
+        try w.writeAll(",\"name\":");
+        try writeString(w, name);
+    }
+    if (command.parameters.len != 0) {
+        try w.writeAll(",\"parameters\":{");
+        for (command.parameters, 0..) |value, i| {
+            if (i != 0) try w.writeByte(',');
+            try writeString(w, value.name);
+            try w.writeByte(':');
+            try writeString(w, value.value);
+        }
+        try w.writeByte('}');
+    }
 
     try w.writeAll(",\"argv\":[");
     for (command.argv, 0..) |arg, i| {
@@ -298,7 +313,7 @@ test "writeJson documents commands, measurements and samples" {
     try writeJson(&aw.writer, &.{ command, command });
     const json = aw.written();
 
-    try std.testing.expect(std.mem.startsWith(u8, json, "{\"results\":["));
+    try std.testing.expect(std.mem.startsWith(u8, json, "{\"version\":1,\"results\":["));
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, json, "\"command\":\"true\""));
 
     const wall_time =
@@ -367,6 +382,21 @@ test "writeJson omits counters that are unavailable at runtime" {
     try std.testing.expect(std.mem.indexOf(u8, json, "cpu_cycles") == null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"wall_time\":{\"unit\":\"nanoseconds\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"peak_rss\":{\"unit\":\"bytes\"") != null);
+}
+
+test "writeJson includes the schema version, name and parameters" {
+    var command = testCommand();
+    command.name = "sweep (n = 1)";
+    command.parameters = &.{.{ .name = "n", .value = "1" }};
+
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try writeJson(&aw.writer, &.{command});
+    const json = aw.written();
+
+    try std.testing.expect(std.mem.startsWith(u8, json, "{\"version\":1,\"results\":["));
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"name\":\"sweep (n = 1)\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"parameters\":{\"n\":\"1\"}") != null);
 }
 
 test "writeString escapes JSON special characters" {

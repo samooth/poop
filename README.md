@@ -79,6 +79,7 @@ commands survive a later failure.
 
 ```json
 {
+  "version": 1,
   "results": [
     {
       "command": "zig build-exe hello.zig",
@@ -105,6 +106,8 @@ commands survive a later failure.
   ]
 }
 ```
+
+The document carries a schema `version`; each result also includes its `name` (from `--command-name`) and `parameters` (from `-P`/`-L`) when set.
 
 `measurements` holds the summary statistics per metric (the example omits the
 other nine entries for brevity) and states each unit. Metrics the platform cannot

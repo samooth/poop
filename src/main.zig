@@ -169,6 +169,8 @@ pub const Command = struct {
     availability: platform.Availability = .{},
     /// Hooks for this command, with parameters substituted.
     hooks: Hooks = .{},
+    /// Parameter values of this command (from -P/-L), if any.
+    parameters: []const param.Value = &.{},
     /// Raw samples in run order, kept for the JSON export and warnings.
     samples: []const Sample = &.{},
 
@@ -826,6 +828,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             try commands.append(arena, .{
                 .raw_cmd = raw_cmd,
                 .name = if (template.name) |base| try param.label(arena, base, combination) else null,
+                .parameters = combination,
                 .hooks = .{
                     .setup = try resolveHook(arena, hook_options.setup.items, template_index, combination),
                     .prepare = try resolveHook(arena, hook_options.prepare.items, template_index, combination),

@@ -220,6 +220,28 @@ test "parameter sweeps expand the command" {
     try result.expectStdoutContains("sleep 0.03");
 }
 
+test "json export includes the schema version, name and parameters" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}/out.json", .{tmp.sub_path[0..]});
+
+    const result = try run(arena, &.{
+        "--debug-mode", "--runs",        "1",  "--color",      "never",
+        "-n",           "sweep",         "-P", "n",            "1",
+        "1",            "--export-json", path, "sleep 0.0{n}",
+    });
+    try result.expectExit(0);
+
+    const json = try tmp.dir.readFileAlloc(std.testing.io, "out.json", arena, .limited(1 << 20));
+    try std.testing.expect(std.mem.startsWith(u8, json, "{\"version\":1,"));
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"name\":\"sweep (n = 1)\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"parameters\":{\"n\":\"1\"}") != null);
+}
+
 test "a failing command aborts the run" {
     var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_instance.deinit();

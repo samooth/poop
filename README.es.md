@@ -79,6 +79,7 @@ tras cada benchmark, así los resultados de comandos anteriores sobreviven a un 
 
 ```json
 {
+  "version": 1,
   "results": [
     {
       "command": "zig build-exe hello.zig",
@@ -105,6 +106,8 @@ tras cada benchmark, así los resultados de comandos anteriores sobreviven a un 
   ]
 }
 ```
+
+El documento lleva una `version` de esquema; cada resultado incluye además su `name` (de `--command-name`) y sus `parameters` (de `-P`/`-L`) cuando existen.
 
 `measurements` contiene las estadísticas resumen por métrica (el ejemplo omite las otras nueve entradas por brevedad)
 e indica la unidad de cada una. Las métricas que la plataforma no puede medir se omiten. Las `samples` crudas

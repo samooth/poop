@@ -76,6 +76,7 @@ Options:
 
 ```json
 {
+  "version": 1,
   "results": [
     {
       "command": "zig build-exe hello.zig",
@@ -102,6 +103,8 @@ Options:
   ]
 }
 ```
+
+文档带有模式 `version`；每个结果在存在时还包含 `name`（来自 `--command-name`）和 `parameters`（来自 `-P`/`-L`）。
 
 `measurements` 保存每个指标的汇总统计（示例为简洁起见省略了另外九项），并标明单位。平台无法测量的指标会被省略。
 原始 `samples` 保持运行顺序并使用基本单位：`wall_time` 为纳秒，`peak_rss` 为字节，其余为事件计数。
