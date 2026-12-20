@@ -2000,6 +2000,70 @@ test "parseCmd rejects an unterminated quote" {
     try std.testing.expectError(error.UnterminatedQuote, parseCmd(arena, &argv, "echo 'oops"));
 }
 
+test "parseCmd is total and consistent on arbitrary input" {
+    var prng = std.Random.DefaultPrng.init(0x5eed);
+    const random = prng.random();
+    const alphabet = "ab \t'\"\\{}=-";
+
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var buffer: [32]u8 = undefined;
+    for (0..500) |_| {
+        const len = random.uintLessThan(usize, buffer.len + 1);
+        for (buffer[0..len]) |*c| c.* = alphabet[random.uintLessThan(usize, alphabet.len)];
+        const input = buffer[0..len];
+
+        var argv: std.ArrayList([]const u8) = .empty;
+        defer argv.deinit(arena);
+
+        parseCmd(arena, &argv, input) catch |err| {
+            // An unterminated quote is the only error it can report.
+            try std.testing.expectEqual(error.UnterminatedQuote, err);
+            continue;
+        };
+
+        // The tokens never gain bytes: quotes and escapes only remove them.
+        var total_len: usize = 0;
+        for (argv.items) |token| total_len += token.len;
+        try std.testing.expect(total_len <= input.len);
+
+        // Without quoting or escapes it is exactly the whitespace split.
+        if (std.mem.indexOfAny(u8, input, "'\"\\") == null) {
+            var expected = std.mem.tokenizeAny(u8, input, " \t");
+            var count: usize = 0;
+            while (expected.next()) |token| : (count += 1) {
+                try std.testing.expectEqualStrings(token, argv.items[count]);
+            }
+            try std.testing.expectEqual(count, argv.items.len);
+        }
+    }
+}
+
+test "splitOption round-trips the argument" {
+    var prng = std.Random.DefaultPrng.init(0xc0ffee);
+    const random = prng.random();
+    const alphabet = "ab=- \t";
+
+    var buffer: [24]u8 = undefined;
+    for (0..500) |_| {
+        const len = random.uintLessThan(usize, buffer.len + 1);
+        for (buffer[0..len]) |*c| c.* = alphabet[random.uintLessThan(usize, alphabet.len)];
+        const arg = buffer[0..len];
+
+        const option = splitOption(arg);
+        try std.testing.expect(std.mem.indexOfScalar(u8, option.name, '=') == null);
+        if (option.inline_value) |value| {
+            const rebuilt = try std.fmt.allocPrint(std.testing.allocator, "{s}={s}", .{ option.name, value });
+            defer std.testing.allocator.free(rebuilt);
+            try std.testing.expectEqualStrings(arg, rebuilt);
+        } else {
+            try std.testing.expectEqualStrings(arg, option.name);
+        }
+    }
+}
+
 test "parseCmd yields nothing for an empty command" {
     var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_instance.deinit();
