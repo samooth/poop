@@ -145,9 +145,11 @@ Four options run extra commands around the benchmarked command:
 - `--cleanup <cmd>` once after the runs of each command, also on failure.
 
 Hooks run through the platform shell (`sh -c` on Unix, `cmd /C` on Windows),
-unlike the benchmarked command, so they can use redirections and chaining. A
-failing hook aborts the run. Their time counts towards `--duration` but never
-enters the statistics. Example benchmarking with cold filesystem caches:
+unlike the benchmarked command, so they can use redirections and chaining. Each
+hook can be given once (applies to every command) or once per command, and
+`{var}` placeholders from `-P`/`-L` are substituted in them. A failing hook
+aborts the run. Their time counts towards `--duration` but never enters the
+statistics. Example benchmarking with cold filesystem caches:
 
 ```sh
 sudo poop --prepare 'sync; echo 3 > /proc/sys/vm/drop_caches' 'grep -R TODO src'

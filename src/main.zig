@@ -157,6 +157,8 @@ pub const Command = struct {
     /// Metric availability while this command ran (counters may be denied
     /// by the kernel at runtime).
     availability: platform.Availability = .{},
+    /// Hooks for this command, with parameters substituted.
+    hooks: Hooks = .{},
     /// Raw samples in run order, kept for the JSON export and warnings.
     samples: []const Sample = &.{},
 
@@ -283,6 +285,40 @@ fn styleOptions(style: StyleMode) StyleOptions {
         .color => .{ .color = .ansi, .interactive = false },
         .none => .{ .color = .never, .interactive = false, .quiet = true },
     };
+}
+
+test "HookOptions validate accepts one hook or one per command" {
+    var options: HookOptions = .{};
+    defer options.setup.deinit(std.testing.allocator);
+
+    try options.validate(2);
+
+    try options.setup.append(std.testing.allocator, "setup");
+    try options.validate(1);
+    try options.validate(5);
+
+    try options.setup.append(std.testing.allocator, "setup2");
+    try options.validate(2);
+    try std.testing.expectError(error.HookCountMismatch, options.validate(3));
+}
+
+test "resolveHook picks per command and substitutes parameters" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    const combination = [_]param.Value{
+        .{ .name = "threads", .value = "4" },
+        .{ .name = "branch", .value = "perf" },
+    };
+    try std.testing.expect((try resolveHook(arena, &.{}, 0, &combination)) == null);
+
+    const single = [_][]const u8{"make -j {threads}"};
+    try std.testing.expectEqualStrings("make -j 4", (try resolveHook(arena, &single, 1, &combination)).?);
+
+    const per_command = [_][]const u8{ "make -j {threads}", "git checkout {branch}" };
+    try std.testing.expectEqualStrings("make -j 4", (try resolveHook(arena, &per_command, 0, &combination)).?);
+    try std.testing.expectEqualStrings("git checkout perf", (try resolveHook(arena, &per_command, 1, &combination)).?);
 }
 
 test "styleOptions maps styles to colour, interactivity and quiet" {
@@ -489,6 +525,40 @@ const Hooks = struct {
     cleanup: ?[]const u8 = null,
 };
 
+/// Hooks as given on the CLI; each may be repeated once per command.
+const HookOptions = struct {
+    setup: std.ArrayList([]const u8) = .empty,
+    prepare: std.ArrayList([]const u8) = .empty,
+    conclude: std.ArrayList([]const u8) = .empty,
+    cleanup: std.ArrayList([]const u8) = .empty,
+
+    /// Each hook must be given once (for every command) or once per command.
+    fn validate(options: HookOptions, command_count: usize) !void {
+        const lists = [_][]const []const u8{
+            options.setup.items,
+            options.prepare.items,
+            options.conclude.items,
+            options.cleanup.items,
+        };
+        for (lists) |list| {
+            if (list.len > 1 and list.len != command_count) return error.HookCountMismatch;
+        }
+    }
+};
+
+/// Picks the hook for command `index` (a single hook applies to every
+/// command) and substitutes the parameter values.
+fn resolveHook(
+    arena: std.mem.Allocator,
+    hook_list: []const []const u8,
+    index: usize,
+    combination: []const param.Value,
+) !?[]const u8 {
+    if (hook_list.len == 0) return null;
+    const hook = if (hook_list.len == 1) hook_list[0] else hook_list[index];
+    return try param.substitute(arena, hook, combination);
+}
+
 pub fn main(init: std.process.Init.Minimal) !void {
     const gpa = std.heap.c_allocator;
     var arena_instance = std.heap.ArenaAllocator.init(gpa);
@@ -520,7 +590,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var min_runs: ?u64 = null;
     var max_runs: ?u64 = null;
     var warmup_runs: u64 = 0;
-    var hooks: Hooks = .{};
+    var hook_options: HookOptions = .{};
     var debug_mode = false;
     var parameters: std.ArrayList(param.Parameter) = .empty;
     var parameter_step: f64 = 1;
@@ -648,13 +718,13 @@ pub fn main(init: std.process.Init.Minimal) !void {
         } else if (std.mem.eql(u8, option.name, "--export-markdown")) {
             export_markdown_path = optionValue(args, &arg_i, option.name, option.inline_value, "a file path");
         } else if (std.mem.eql(u8, option.name, "--setup")) {
-            hooks.setup = optionValue(args, &arg_i, option.name, option.inline_value, "a command");
+            try hook_options.setup.append(arena, optionValue(args, &arg_i, option.name, option.inline_value, "a command"));
         } else if (std.mem.eql(u8, option.name, "--prepare")) {
-            hooks.prepare = optionValue(args, &arg_i, option.name, option.inline_value, "a command");
+            try hook_options.prepare.append(arena, optionValue(args, &arg_i, option.name, option.inline_value, "a command"));
         } else if (std.mem.eql(u8, option.name, "--conclude")) {
-            hooks.conclude = optionValue(args, &arg_i, option.name, option.inline_value, "a command");
+            try hook_options.conclude.append(arena, optionValue(args, &arg_i, option.name, option.inline_value, "a command"));
         } else if (std.mem.eql(u8, option.name, "--cleanup")) {
-            hooks.cleanup = optionValue(args, &arg_i, option.name, option.inline_value, "a command");
+            try hook_options.cleanup.append(arena, optionValue(args, &arg_i, option.name, option.inline_value, "a command"));
         } else if (std.mem.eql(u8, option.name, "--debug-mode")) {
             // Hidden: deterministic mock backend used by the integration tests.
             debug_mode = true;
@@ -718,6 +788,11 @@ pub fn main(init: std.process.Init.Minimal) !void {
         }
     }
 
+    hook_options.validate(command_templates.items.len) catch {
+        std.debug.print("each hook must be given once or once per command\n", .{});
+        std.process.exit(1);
+    };
+
     applyCommandNames(command_templates.items, command_names.items) catch {
         std.debug.print("--command-name must be given once or once per command ({d} names for {d} commands)\n", .{
             command_names.items.len,
@@ -727,7 +802,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     };
 
     for (try param.combinations(arena, parameters.items, parameter_step)) |combination| {
-        for (command_templates.items) |template| {
+        for (command_templates.items, 0..) |template, template_index| {
             const raw_cmd = try param.substitute(arena, template.raw, combination);
             var cmd_argv: std.ArrayList([]const u8) = .empty;
             parseCmd(arena, &cmd_argv, raw_cmd) catch |err| {
@@ -741,6 +816,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
             try commands.append(arena, .{
                 .raw_cmd = raw_cmd,
                 .name = if (template.name) |base| try param.label(arena, base, combination) else null,
+                .hooks = .{
+                    .setup = try resolveHook(arena, hook_options.setup.items, template_index, combination),
+                    .prepare = try resolveHook(arena, hook_options.prepare.items, template_index, combination),
+                    .conclude = try resolveHook(arena, hook_options.conclude.items, template_index, combination),
+                    .cleanup = try resolveHook(arena, hook_options.cleanup.items, template_index, combination),
+                },
                 .argv = try cmd_argv.toOwnedSlice(arena),
                 .measurements = undefined,
                 .sample_count = undefined,
@@ -814,12 +895,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
     });
 
     for (commands.items, 1..) |*command, command_n| {
-        try runHook(io, hooks.setup, "setup");
+        try runHook(io, command.hooks.setup, "setup");
         // The deferred cleanup is the best-effort path for errors; the
         // explicit one below (or in abortWithCleanup) covers the rest.
         var cleanup_pending = true;
         defer {
-            if (cleanup_pending) runHook(io, hooks.cleanup, "cleanup") catch {};
+            if (cleanup_pending) runHook(io, command.hooks.cleanup, "cleanup") catch {};
         }
 
         // Warmup runs are measured but discarded; they only warm caches.
@@ -829,12 +910,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
             while (warmup_i < warmup_runs) : (warmup_i += 1) {
                 if (interactive) try bar.render(io);
 
-                try runHook(io, hooks.prepare, "prepare");
+                try runHook(io, command.hooks.prepare, "prepare");
                 var stderr_buffer: [4096]u8 = undefined;
                 var w = std.Io.Writer.fixed(&stderr_buffer);
                 var discarded: ?usize = null;
                 const term = try backend.measure(command.argv, &w, &discarded, run_options);
-                try runHook(io, hooks.conclude, "conclude");
+                try runHook(io, command.hooks.conclude, "conclude");
 
                 switch (term) {
                     .exited => |code| {
@@ -845,12 +926,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
                                 code,
                                 w.buffered(),
                             });
-                            abortWithCleanup(io, hooks, &backend);
+                            abortWithCleanup(io, command.hooks, &backend);
                         }
                     },
                     else => {
                         std.debug.print("error: Warmup command '{s}' terminated unexpectedly\n", .{command.raw_cmd});
-                        abortWithCleanup(io, hooks, &backend);
+                        abortWithCleanup(io, command.hooks, &backend);
                     },
                 }
 
@@ -875,12 +956,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
         )) : (sample_index += 1) {
             if (interactive) try bar.render(io);
 
-            try runHook(io, hooks.prepare, "prepare");
+            try runHook(io, command.hooks.prepare, "prepare");
             var stderr_buffer: [4096]u8 = undefined;
             var w = std.Io.Writer.fixed(&stderr_buffer);
             var discarded: ?usize = null;
             const term = try backend.measure(command.argv, &w, &discarded, run_options);
-            try runHook(io, hooks.conclude, "conclude");
+            try runHook(io, command.hooks.conclude, "conclude");
 
             switch (term) {
                 .exited => |code| {
@@ -912,12 +993,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
                                 .{w.buffered()},
                             );
                         }
-                        abortWithCleanup(io, hooks, &backend);
+                        abortWithCleanup(io, command.hooks, &backend);
                     }
                 },
                 else => {
                     std.debug.print("error: terminated unexpectedly\n", .{});
-                    abortWithCleanup(io, hooks, &backend);
+                    abortWithCleanup(io, command.hooks, &backend);
                 },
             }
 
@@ -1029,19 +1110,19 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
         if (export_json_path) |path| {
             json_export.writeJsonFile(io, arena, path, commands.items[0..command_n]) catch |err|
-                exportFailed(io, hooks, &backend, path, err);
+                exportFailed(io, command.hooks, &backend, path, err);
         }
         if (export_csv_path) |path| {
             json_export.writeCsvFile(io, arena, path, commands.items[0..command_n]) catch |err|
-                exportFailed(io, hooks, &backend, path, err);
+                exportFailed(io, command.hooks, &backend, path, err);
         }
         if (export_markdown_path) |path| {
             json_export.writeMarkdownFile(io, arena, path, commands.items[0..command_n]) catch |err|
-                exportFailed(io, hooks, &backend, path, err);
+                exportFailed(io, command.hooks, &backend, path, err);
         }
 
         cleanup_pending = false;
-        try runHook(io, hooks.cleanup, "cleanup");
+        try runHook(io, command.hooks.cleanup, "cleanup");
     }
 
     try stdout_w.flush(); // 💩
