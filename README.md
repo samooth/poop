@@ -36,6 +36,8 @@ Options:
                         benchmark {var} for each comma-separated value
  --color <when>         (default: auto) color output mode
                             available options: 'auto', 'never', 'ansi'
+ --style <type>         (default: auto) output style: 'auto', 'basic', 'full',
+                        'nocolor', 'color' or 'none' (no report)
  -f, --allow-failures   (default: false) compare performance if a non-zero exit code is returned
  -i, --ignore-failure[=codes]
                         like -f, or only ignore the comma-separated exit codes

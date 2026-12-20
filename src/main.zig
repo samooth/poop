@@ -28,6 +28,8 @@ const usage_text =
     \\                        benchmark {var} for each comma-separated value
     \\ --color <when>         (default: auto) color output mode
     \\                            available options: 'auto', 'never', 'ansi'
+    \\ --style <type>         (default: auto) output style: 'auto', 'basic', 'full',
+    \\                        'nocolor', 'color' or 'none' (no report)
     \\ -f, --allow-failures   (default: false) compare performance if a non-zero exit code is returned
     \\ -i, --ignore-failure[=codes]
     \\                        like -f, or only ignore the comma-separated exit codes
@@ -254,6 +256,54 @@ const ColorMode = enum {
     ansi,
 };
 
+const StyleMode = enum {
+    auto,
+    basic,
+    full,
+    nocolor,
+    color,
+    none,
+};
+
+/// How a style maps to colour, the progress bar and the report.
+const StyleOptions = struct {
+    color: ColorMode,
+    /// null decides from the terminal (`--color` behaviour).
+    interactive: ?bool = null,
+    /// Suppress the report table (exports still work).
+    quiet: bool = false,
+};
+
+fn styleOptions(style: StyleMode) StyleOptions {
+    return switch (style) {
+        .auto => .{ .color = .auto },
+        .basic => .{ .color = .never, .interactive = false },
+        .full => .{ .color = .ansi, .interactive = true },
+        .nocolor => .{ .color = .never, .interactive = true },
+        .color => .{ .color = .ansi, .interactive = false },
+        .none => .{ .color = .never, .interactive = false, .quiet = true },
+    };
+}
+
+test "styleOptions maps styles to colour, interactivity and quiet" {
+    try std.testing.expectEqual(ColorMode.auto, styleOptions(.auto).color);
+    try std.testing.expectEqual(@as(?bool, null), styleOptions(.auto).interactive);
+
+    try std.testing.expectEqual(ColorMode.never, styleOptions(.basic).color);
+    try std.testing.expectEqual(@as(?bool, false), styleOptions(.basic).interactive);
+
+    try std.testing.expectEqual(ColorMode.ansi, styleOptions(.full).color);
+    try std.testing.expectEqual(@as(?bool, true), styleOptions(.full).interactive);
+
+    try std.testing.expectEqual(ColorMode.never, styleOptions(.nocolor).color);
+    try std.testing.expectEqual(@as(?bool, true), styleOptions(.nocolor).interactive);
+
+    try std.testing.expectEqual(ColorMode.ansi, styleOptions(.color).color);
+    try std.testing.expectEqual(@as(?bool, false), styleOptions(.color).interactive);
+
+    try std.testing.expect(styleOptions(.none).quiet);
+}
+
 /// Which non-zero exit codes may be ignored while benchmarking.
 const FailurePolicy = struct {
     ignore_all: bool = false,
@@ -477,6 +527,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var parameter_step_text: ?[]const u8 = null;
     var command_templates: std.ArrayList(CommandTemplate) = .empty;
     var command_names: std.ArrayList([]const u8) = .empty;
+    var style: ?StyleMode = null;
+    var color_set = false;
     var output_value: ?[]const u8 = null;
     var input_value: ?[]const u8 = null;
     var show_output = false;
@@ -547,6 +599,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             const next = optionValue(args, &arg_i, option.name, option.inline_value, "a mode ('auto', 'never' or 'ansi')");
             if (std.meta.stringToEnum(ColorMode, next)) |when| {
                 color = when;
+                color_set = true;
             } else {
                 std.debug.print(
                     \\unable to parse --color argument '{s}'
@@ -556,6 +609,17 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 , .{next});
                 std.process.exit(1);
             }
+        } else if (std.mem.eql(u8, option.name, "--style")) {
+            const next = optionValue(args, &arg_i, option.name, option.inline_value, "a style");
+            style = std.meta.stringToEnum(StyleMode, next) orelse {
+                std.debug.print(
+                    \\unable to parse --style argument '{s}'
+                    \\
+                    \\available options are 'auto', 'basic', 'full', 'nocolor', 'color' and 'none'
+                    \\
+                , .{next});
+                std.process.exit(1);
+            };
         } else if (std.mem.eql(u8, option.name, "-f") or std.mem.eql(u8, option.name, "--allow-failures")) {
             failure_policy.ignore_all = true;
         } else if (std.mem.eql(u8, option.name, "-i") or std.mem.eql(u8, option.name, "--ignore-failure")) {
@@ -717,11 +781,17 @@ pub fn main(init: std.process.Init.Minimal) !void {
         std.process.exit(1);
     }
 
+    if (style != null and color_set) {
+        std.debug.print("--style cannot be combined with --color\n", .{});
+        std.process.exit(1);
+    }
+    const style_options = if (style) |mode| styleOptions(mode) else StyleOptions{ .color = color };
+
     var bar = try progress.ProgressBar.init(arena, io, .stdout());
 
     const terminal: std.Io.Terminal = .{
         .writer = stdout_w,
-        .mode = switch (color) {
+        .mode = switch (style_options.color) {
             .auto => try .detect(
                 io,
                 .stdout(),
@@ -732,6 +802,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
             .ansi => .escape_codes,
         },
     };
+    // Whether the progress bar is drawn; --style can decouple it from colour.
+    const interactive = style_options.interactive orelse (terminal.mode != .no_color);
 
     var backend: Backend = try .init(debug_mode, gpa, io, environ_map);
     defer backend.deinit();
@@ -752,10 +824,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
         // Warmup runs are measured but discarded; they only warm caches.
         if (warmup_runs > 0) {
-            if (terminal.mode != .no_color) bar.estimate = warmup_runs;
+            if (interactive) bar.estimate = warmup_runs;
             var warmup_i: u64 = 0;
             while (warmup_i < warmup_runs) : (warmup_i += 1) {
-                if (terminal.mode != .no_color) try bar.render(io);
+                if (interactive) try bar.render(io);
 
                 try runHook(io, hooks.prepare, "prepare");
                 var stderr_buffer: [4096]u8 = undefined;
@@ -767,7 +839,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 switch (term) {
                     .exited => |code| {
                         if (code != 0 and !failure_policy.shouldIgnore(code)) {
-                            if (terminal.mode != .no_color) bar.clear(io) catch {};
+                            if (interactive) bar.clear(io) catch {};
                             std.debug.print("\nerror: Warmup command '{s}' failed with exit code {d}:\n{s}", .{
                                 command.raw_cmd,
                                 code,
@@ -782,9 +854,9 @@ pub fn main(init: std.process.Init.Minimal) !void {
                     },
                 }
 
-                if (terminal.mode != .no_color) bar.current += 1;
+                if (interactive) bar.current += 1;
             }
-            if (terminal.mode != .no_color) {
+            if (interactive) {
                 try bar.clear(io);
                 bar.current = 0;
                 bar.estimate = 1;
@@ -801,7 +873,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             @intCast(first_start.untilNow(io, .awake).toNanoseconds()),
             max_nano_seconds,
         )) : (sample_index += 1) {
-            if (terminal.mode != .no_color) try bar.render(io);
+            if (interactive) try bar.render(io);
 
             try runHook(io, hooks.prepare, "prepare");
             var stderr_buffer: [4096]u8 = undefined;
@@ -814,7 +886,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 .exited => |code| {
                     if (code != 0 and failure_policy.shouldIgnore(code)) command.failed_runs += 1;
                     if (code != 0 and !failure_policy.shouldIgnore(code)) {
-                        if (terminal.mode != .no_color)
+                        if (interactive)
                             bar.clear(io) catch {};
                         std.debug.print("\nerror: Benchmark {d} command '{s}' failed with exit code {d}:\n", .{
                             command_n,
@@ -851,7 +923,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
             samples_buf[sample_index] = backend.sample();
 
-            if (terminal.mode != .no_color) {
+            if (interactive) {
                 bar.estimate = if (runs) |count|
                     count
                 else est_total: {
@@ -867,7 +939,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             }
         }
 
-        if (terminal.mode != .no_color) {
+        if (interactive) {
             // reset bar for next command
             try bar.clear(io);
             bar.current = 0;
@@ -887,7 +959,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         }
         command.sample_count = all_samples.len;
 
-        {
+        if (!style_options.quiet) {
             try terminal.setColor(.bold);
             try stdout_w.print("Benchmark {d}", .{command_n});
             try terminal.setColor(.dim);
