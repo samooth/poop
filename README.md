@@ -114,6 +114,14 @@ base units) and `--export-markdown <path>` a Markdown table with the wall-clock
 statistics relative to the first command. Both are rewritten after each
 benchmark, like the JSON export.
 
+## Statistics
+
+Each metric reports the mean ± sample standard deviation, linearly
+interpolated quartiles and median, min/max, and the number of outliers: values
+whose modified Z-score `0.6745 * |x - median| / MAD` exceeds 3.5. Deltas
+against the first command come with a 95% confidence interval (Student's t) and
+are only marked (⚡/💩) when the whole interval lies beyond ±1%.
+
 ## Compact layout
 
 On terminals narrower than the full table (~146 columns) the report drops the

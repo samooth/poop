@@ -1418,21 +1418,24 @@ pub const Measurement = struct {
             std_dev = @sqrt(std_dev);
         }
 
-        const q1 = @field(samples[samples.len / 4], field);
-        const q3 = if (samples.len < 4) @field(samples[samples.len - 1], field) else @field(samples[samples.len - samples.len / 4], field);
-        // Tukey's Fences outliers
+        // Outliers by modified Z-score (Iglewicz-Hoaglin): a value is an
+        // outlier when 0.6745 * |x - median| / MAD > 3.5. A zero MAD flags
+        // every value that differs from the median.
+        const pivot = samples.len / 2;
+        const center = @field(samples[pivot], field);
+        const mad: f64 = @floatFromInt(kthDeviation(samples, field, pivot, samples.len / 2));
+        const threshold = 3.5 / 0.6745 * mad;
         var outlier_count: u64 = 0;
-        const iqr: f64 = @floatFromInt(q3 - q1);
-        const low_fence = @as(f64, @floatFromInt(q1)) - 1.5 * iqr;
-        const high_fence = @as(f64, @floatFromInt(q3)) + 1.5 * iqr;
         for (samples) |s| {
-            const v: f64 = @floatFromInt(@field(s, field));
-            if (v < low_fence or v > high_fence) outlier_count += 1;
+            const v = @field(s, field);
+            const deviation: f64 = @floatFromInt(if (v > center) v - center else center - v);
+            if (deviation > threshold) outlier_count += 1;
         }
+
         return .{
-            .q1 = q1,
-            .median = @field(samples[samples.len / 2], field),
-            .q3 = q3,
+            .q1 = rounded(percentile(samples, field, 0.25)),
+            .median = rounded(percentile(samples, field, 0.5)),
+            .q3 = rounded(percentile(samples, field, 0.75)),
             .mean = mean,
             .min = min,
             .max = max,
@@ -1441,6 +1444,41 @@ pub const Measurement = struct {
             .sample_count = samples.len,
             .unit = unit,
         };
+    }
+
+    /// Linear-interpolated percentile of the sorted samples (p in [0, 1]).
+    fn percentile(sorted: []const Sample, comptime field: []const u8, p: f64) f64 {
+        const rank = p * @as(f64, @floatFromInt(sorted.len - 1));
+        const lower: usize = @intFromFloat(@floor(rank));
+        const upper = @min(lower + 1, sorted.len - 1);
+        const fraction = rank - @as(f64, @floatFromInt(lower));
+        const low: f64 = @floatFromInt(@field(sorted[lower], field));
+        const high: f64 = @floatFromInt(@field(sorted[upper], field));
+        return low + (high - low) * fraction;
+    }
+
+    fn rounded(value: f64) u64 {
+        return @intFromFloat(@round(value));
+    }
+
+    /// k-th smallest (0-based) absolute deviation from `sorted[pivot]`, found
+    /// by merging the two sorted runs around the pivot without extra memory.
+    fn kthDeviation(sorted: []const Sample, comptime field: []const u8, pivot: usize, k: usize) u64 {
+        const center = @field(sorted[pivot], field);
+        var left: ?usize = pivot;
+        var right: usize = pivot + 1;
+        var count: usize = 0;
+        while (true) {
+            const a: u64 = if (left) |l| center - @field(sorted[l], field) else std.math.maxInt(u64);
+            const b: u64 = if (right < sorted.len) @field(sorted[right], field) - center else std.math.maxInt(u64);
+            if (count == k) return @min(a, b);
+            count += 1;
+            if (a <= b) {
+                if (left) |l| left = if (l == 0) null else l - 1;
+            } else {
+                right += 1;
+            }
+        }
     }
 };
 
@@ -1653,14 +1691,22 @@ pub fn getStatScore95(df: ?u64) f64 {
         const dfv: usize = @intCast(dff);
         // A single sample per command leaves no variance estimate.
         if (dfv == 0) return 1.96;
-        if (dfv <= 30) {
-            return t_table95_1to30[dfv - 1];
-        } else if (dfv <= 120) {
-            const idx_10s = @divFloor(dfv, 10);
-            return t_table95_10s_10to120[idx_10s - 1];
+        if (dfv <= 30) return tAt(dfv);
+        if (dfv <= 120) {
+            // The table is tabulated every 10 degrees of freedom from here:
+            // interpolate linearly between the neighbouring entries.
+            const lower = @divFloor(dfv, 10) * 10;
+            const upper = @min(lower + 10, 120);
+            const fraction = @as(f64, @floatFromInt(dfv - lower)) / 10;
+            return tAt(lower) + (tAt(upper) - tAt(lower)) * fraction;
         }
     }
     return 1.96;
+}
+
+fn tAt(df: usize) f64 {
+    if (df <= 30) return t_table95_1to30[df - 1];
+    return t_table95_10s_10to120[df / 10 - 1];
 }
 
 const t_table95_1to30 = [_]f64{
@@ -1907,12 +1953,34 @@ test "Measurement.compute handles a single sample" {
     try std.testing.expectEqual(@as(f64, 0.0), m.std_dev);
 }
 
+test "Measurement.compute interpolates percentiles" {
+    var samples = [_]Sample{ testSample(4), testSample(1), testSample(3), testSample(2) };
+    const m = Measurement.compute(&samples, "wall_time", .nanoseconds);
+
+    // Ranks 0.75, 1.5 and 2.25 over [1, 2, 3, 4], rounded.
+    try std.testing.expectEqual(@as(u64, 2), m.q1);
+    try std.testing.expectEqual(@as(u64, 3), m.median);
+    try std.testing.expectEqual(@as(u64, 3), m.q3);
+}
+
+test "Measurement.compute flags outliers by the MAD" {
+    // MAD is 0 here: everything away from the median is an outlier.
+    var flat = [_]Sample{ testSample(10), testSample(10), testSample(10), testSample(10), testSample(100) };
+    try std.testing.expectEqual(@as(u64, 1), Measurement.compute(&flat, "wall_time", .nanoseconds).outlier_count);
+
+    // A tight spread has no outliers.
+    var tight = [_]Sample{ testSample(1), testSample(2), testSample(3), testSample(4), testSample(5) };
+    try std.testing.expectEqual(@as(u64, 0), Measurement.compute(&tight, "wall_time", .nanoseconds).outlier_count);
+}
+
 test "getStatScore95 uses the t table for small df and Z beyond it" {
     try std.testing.expectEqual(@as(f64, 1.96), getStatScore95(0));
     try std.testing.expectEqual(@as(f64, 12.706), getStatScore95(1));
     try std.testing.expectEqual(@as(f64, 2.048), getStatScore95(28));
     try std.testing.expectEqual(@as(f64, 2.045), getStatScore95(29));
     try std.testing.expectEqual(@as(f64, 2.042), getStatScore95(30));
+    // df=35 lies halfway between the tabulated 30 and 40.
+    try std.testing.expectEqual((tAt(30) + tAt(40)) / 2, getStatScore95(35));
     try std.testing.expectEqual(@as(f64, 1.98), getStatScore95(120));
     try std.testing.expectEqual(@as(f64, 1.96), getStatScore95(121));
     try std.testing.expectEqual(@as(f64, 1.96), getStatScore95(null));
