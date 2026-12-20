@@ -265,6 +265,59 @@ test "json export includes the schema version, name and parameters" {
     try std.testing.expect(std.mem.indexOf(u8, json, "\"parameters\":{\"n\":\"1\"}") != null);
 }
 
+test "--output writes the command output to a file" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}/stdout.txt", .{tmp.sub_path[0..]});
+
+    const args: []const []const u8 = if (builtin.os.tag == .windows)
+        &.{ "--runs", "1", "--color", "never", "--output", path, "cmd /C echo hola" }
+    else
+        &.{ "--runs", "1", "--color", "never", "--output", path, "/bin/echo hola" };
+
+    const result = try run(arena, args);
+    try result.expectExit(0);
+
+    const content = try tmp.dir.readFileAlloc(std.testing.io, "stdout.txt", arena, .limited(1 << 20));
+    try std.testing.expect(std.mem.indexOf(u8, content, "hola") != null);
+}
+
+test "-i ignores only the listed exit codes" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    const ignored = try run(arena, &.{ "--debug-mode", "-i=3", "--runs", "2", "--color", "never", "exit 3" });
+    try ignored.expectExit(0);
+
+    const not_ignored = try run(arena, &.{ "--debug-mode", "-i=3", "--runs", "2", "--color", "never", "exit 2" });
+    try not_ignored.expectExit(1);
+}
+
+test "each command can have its own hook" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const log_path = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}/hooks.log", .{tmp.sub_path[0..]});
+
+    const result = try run(arena, &.{
+        "--debug-mode", "--runs",                                                      "1",       "--color",                                                     "never",
+        "--setup",      try std.fmt.allocPrint(arena, "echo one >> {s}", .{log_path}), "--setup", try std.fmt.allocPrint(arena, "echo two >> {s}", .{log_path}), "sleep 0.001",
+        "sleep 0.002",
+    });
+    try result.expectExit(0);
+
+    const log = try tmp.dir.readFileAlloc(std.testing.io, "hooks.log", arena, .limited(1 << 20));
+    try expectLogOrder(log, &.{ "one", "two" });
+}
+
 test "a failing command aborts the run" {
     var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_instance.deinit();

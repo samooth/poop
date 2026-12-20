@@ -313,24 +313,61 @@ fn writeFloat(w: *std.Io.Writer, x: f64) !void {
     try w.print("{d}", .{x});
 }
 
-/// Writes `s` as a JSON string, escaping quotes, backslashes and control
-/// characters. Valid UTF-8 passes through unchanged.
+/// Writes `s` as a JSON string. Quotes, backslashes and control characters
+/// are escaped, valid UTF-8 passes through and invalid bytes become U+FFFD,
+/// since JSON must be valid Unicode.
 fn writeString(w: *std.Io.Writer, s: []const u8) !void {
     try w.writeByte('"');
-    for (s) |c| switch (c) {
-        '"' => try w.writeAll("\\\""),
-        '\\' => try w.writeAll("\\\\"),
-        0x08 => try w.writeAll("\\b"),
-        0x0c => try w.writeAll("\\f"),
-        '\n' => try w.writeAll("\\n"),
-        '\r' => try w.writeAll("\\r"),
-        '\t' => try w.writeAll("\\t"),
-        else => if (c < 0x20) {
-            try w.print("\\u{x:0>4}", .{c});
-        } else {
-            try w.writeByte(c);
-        },
-    };
+    var i: usize = 0;
+    while (i < s.len) {
+        const c = s[i];
+        switch (c) {
+            '"' => {
+                try w.writeAll("\\\"");
+                i += 1;
+            },
+            '\\' => {
+                try w.writeAll("\\\\");
+                i += 1;
+            },
+            0x08 => {
+                try w.writeAll("\\b");
+                i += 1;
+            },
+            0x0c => {
+                try w.writeAll("\\f");
+                i += 1;
+            },
+            '\n' => {
+                try w.writeAll("\\n");
+                i += 1;
+            },
+            '\r' => {
+                try w.writeAll("\\r");
+                i += 1;
+            },
+            '\t' => {
+                try w.writeAll("\\t");
+                i += 1;
+            },
+            else => if (c < 0x20) {
+                try w.print("\\u{x:0>4}", .{c});
+                i += 1;
+            } else if (c < 0x80) {
+                try w.writeByte(c);
+                i += 1;
+            } else {
+                const len = std.unicode.utf8ByteSequenceLength(c) catch 0;
+                if (len != 0 and i + len <= s.len and std.unicode.utf8ValidateSlice(s[i .. i + len])) {
+                    try w.writeAll(s[i .. i + len]);
+                    i += len;
+                } else {
+                    try w.writeAll("\\ufffd");
+                    i += 1;
+                }
+            },
+        }
+    }
     try w.writeByte('"');
 }
 
@@ -523,6 +560,14 @@ test "writeString escapes JSON special characters" {
     defer aw.deinit();
     try writeString(&aw.writer, "a\"b\\c\nd\te\x01");
     try std.testing.expectEqualStrings("\"a\\\"b\\\\c\\nd\\te\\u0001\"", aw.written());
+}
+
+test "writeString keeps valid UTF-8 and replaces invalid bytes" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try writeString(&aw.writer, "ñé a\xffb");
+    try std.testing.expectEqualStrings("\"ñé a\\ufffdb\"", aw.written());
+    try std.testing.expect(std.unicode.utf8ValidateSlice(aw.written()));
 }
 
 test "writeFloat emits null for non-finite values" {

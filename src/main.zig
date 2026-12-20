@@ -633,6 +633,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var warmup_runs: u64 = 0;
     var hook_options: HookOptions = .{};
     var debug_mode = false;
+    var duration_set = false;
     var parameters: std.ArrayList(param.Parameter) = .empty;
     var parameter_step: f64 = 1;
     var parameter_step_text: ?[]const u8 = null;
@@ -659,6 +660,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
             try stdout_w.print("poop {s}\n", .{version});
             try stdout_w.flush();
             return std.process.cleanExit(io);
+        } else if (std.mem.eql(u8, arg, "--")) {
+            // Everything after `--` is a command, even if it starts with '-'.
+            for (args[arg_i + 1 ..]) |rest| try command_templates.append(arena, .{ .raw = rest });
+            arg_i = args.len;
         } else if (std.mem.eql(u8, option.name, "-d") or std.mem.eql(u8, option.name, "--duration")) {
             const next = optionValue(args, &arg_i, option.name, option.inline_value, "a duration in milliseconds");
             const max_ms = parseCount(option.name, next);
@@ -666,6 +671,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 std.debug.print("duration '{s}' ms is too large\n", .{next});
                 std.process.exit(1);
             };
+            duration_set = true;
         } else if (std.mem.eql(u8, option.name, "-r") or std.mem.eql(u8, option.name, "--runs")) {
             runs = parseCount(option.name, optionValue(args, &arg_i, option.name, option.inline_value, "a run count"));
         } else if (std.mem.eql(u8, option.name, "--min-runs")) {
@@ -680,6 +686,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
             const max_text = optionValue(args, &arg_i, option.name, null, "a maximum");
             const min = parseFloat(option.name, min_text);
             const max = parseFloat(option.name, max_text);
+            if (!std.math.isFinite(min) or !std.math.isFinite(max)) {
+                std.debug.print("--parameter-scan bounds must be finite numbers\n", .{});
+                std.process.exit(1);
+            }
             if (min > max) {
                 std.debug.print("--parameter-scan minimum {s} is greater than maximum {s}\n", .{ min_text, max_text });
                 std.process.exit(1);
@@ -801,6 +811,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
             std.process.exit(1);
         }
     }
+    if (runs != null and duration_set) {
+        std.debug.print("--runs cannot be combined with --duration\n", .{});
+        std.process.exit(1);
+    }
     const min_samples: u64 = min_runs orelse 3;
     const run_capacity: u64 = runs orelse max_runs orelse MAX_SAMPLES;
     if (runs == null and (min_samples == 0 or run_capacity == 0 or min_samples > run_capacity)) {
@@ -811,7 +825,14 @@ pub fn main(init: std.process.Init.Minimal) !void {
     // Resolve parameter sweeps: expand {name} placeholders into one command
     // per parameter combination (combination outer, command inner).
     if (parameter_step_text) |text| {
-        if (parameters.items.len == 0) {
+        var has_scan = false;
+        for (parameters.items) |parameter| {
+            switch (parameter) {
+                .scan => has_scan = true,
+                .list => {},
+            }
+        }
+        if (!has_scan) {
             std.debug.print("-D/--parameter-step-size requires -P/--parameter-scan\n", .{});
             std.process.exit(1);
         }
@@ -846,7 +867,14 @@ pub fn main(init: std.process.Init.Minimal) !void {
         std.process.exit(1);
     };
 
-    for (try param.combinations(arena, parameters.items, parameter_step)) |combination| {
+    const combination_list = param.combinations(arena, parameters.items, parameter_step) catch |err| switch (err) {
+        error.TooManyCombinations => {
+            std.debug.print("too many parameter combinations (limit {d})\n", .{param.max_combinations});
+            std.process.exit(1);
+        },
+        else => return err,
+    };
+    for (combination_list) |combination| {
         for (command_templates.items, 0..) |template, template_index| {
             const raw_cmd = try param.substitute(arena, template.raw, combination);
             var cmd_argv: std.ArrayList([]const u8) = .empty;
@@ -901,6 +929,29 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .inherit_stderr = show_output,
         .environ_map = if (child_environ) |*map| map else null,
     };
+
+    // Validate the redirection targets up front for a clear message instead
+    // of an error trace from the first run.
+    switch (run_options.output) {
+        .file => |path| {
+            const file = std.Io.Dir.cwd().createFile(io, path, .{}) catch |err| {
+                std.debug.print("unable to write output file '{s}': {t}\n", .{ path, err });
+                std.process.exit(1);
+            };
+            file.close(io);
+        },
+        else => {},
+    }
+    switch (run_options.input) {
+        .file => |path| {
+            const file = std.Io.Dir.cwd().openFile(io, path, .{}) catch |err| {
+                std.debug.print("unable to read input file '{s}': {t}\n", .{ path, err });
+                std.process.exit(1);
+            };
+            file.close(io);
+        },
+        else => {},
+    }
 
     if (commands.items.len == 0) {
         try stdout_w.writeAll(usage_text);
@@ -1679,51 +1730,56 @@ fn printMeasurement(
     if (command_count > 1) {
         try padTo(w, if (compact) report_layout.compact_delta else report_layout.delta, position);
         if (first_m) |f| {
-            const half = blk: {
-                const z = getStatScore95(m.sample_count + f.sample_count - 2);
-                const n1: f64 = @floatFromInt(m.sample_count);
-                const n2: f64 = @floatFromInt(f.sample_count);
-                const normer = std.math.sqrt(1.0 / n1 + 1.0 / n2);
-                const numer1 = (n1 - 1) * (m.std_dev * m.std_dev);
-                const numer2 = (n2 - 1) * (f.std_dev * f.std_dev);
-                const df = n1 + n2 - 2;
-                const sp = std.math.sqrt((numer1 + numer2) / df);
-                break :blk (z * sp * normer) * 100 / f.mean;
-            };
-            const diff_mean_percent = (m.mean - f.mean) * 100 / f.mean;
-            // significant only if full interval is beyond abs 1% with the same sign
-            const is_sig = blk: {
-                if (diff_mean_percent >= 1 and (diff_mean_percent - half) >= 1) {
-                    break :blk true;
-                } else if (diff_mean_percent <= -1 and (diff_mean_percent + half) <= -1) {
-                    break :blk true;
-                } else {
-                    break :blk false;
-                }
-            };
-            if (m.mean > f.mean) {
-                if (is_sig) {
-                    try w.writeAll("💩");
-                    try terminal.setColor(.bright_red);
-                } else {
-                    try terminal.setColor(.dim);
-                    try w.writeAll("  ");
-                }
-                try w.writeAll("+");
+            if (f.mean == 0) {
+                try terminal.setColor(.dim);
+                try w.writeAll("N/A");
             } else {
-                if (is_sig) {
-                    try terminal.setColor(.bright_yellow);
-                    try w.writeAll("⚡");
-                    try terminal.setColor(.bright_green);
+                const half = blk: {
+                    const z = getStatScore95(m.sample_count + f.sample_count - 2);
+                    const n1: f64 = @floatFromInt(m.sample_count);
+                    const n2: f64 = @floatFromInt(f.sample_count);
+                    const normer = std.math.sqrt(1.0 / n1 + 1.0 / n2);
+                    const numer1 = (n1 - 1) * (m.std_dev * m.std_dev);
+                    const numer2 = (n2 - 1) * (f.std_dev * f.std_dev);
+                    const df = n1 + n2 - 2;
+                    const sp = std.math.sqrt((numer1 + numer2) / df);
+                    break :blk (z * sp * normer) * 100 / f.mean;
+                };
+                const diff_mean_percent = (m.mean - f.mean) * 100 / f.mean;
+                // significant only if full interval is beyond abs 1% with the same sign
+                const is_sig = blk: {
+                    if (diff_mean_percent >= 1 and (diff_mean_percent - half) >= 1) {
+                        break :blk true;
+                    } else if (diff_mean_percent <= -1 and (diff_mean_percent + half) <= -1) {
+                        break :blk true;
+                    } else {
+                        break :blk false;
+                    }
+                };
+                if (m.mean > f.mean) {
+                    if (is_sig) {
+                        try w.writeAll("💩");
+                        try terminal.setColor(.bright_red);
+                    } else {
+                        try terminal.setColor(.dim);
+                        try w.writeAll("  ");
+                    }
+                    try w.writeAll("+");
                 } else {
-                    try terminal.setColor(.dim);
-                    try w.writeAll("  ");
+                    if (is_sig) {
+                        try terminal.setColor(.bright_yellow);
+                        try w.writeAll("⚡");
+                        try terminal.setColor(.bright_green);
+                    } else {
+                        try terminal.setColor(.dim);
+                        try w.writeAll("  ");
+                    }
+                    try w.writeAll("-");
                 }
-                try w.writeAll("-");
+                try fbs.print("{d: >5.1}% ± {d: >4.1}%", .{ @abs(diff_mean_percent), half });
+                try w.writeAll(fbs.buffered());
+                fbs.end = 0;
             }
-            try fbs.print("{d: >5.1}% ± {d: >4.1}%", .{ @abs(diff_mean_percent), half });
-            try w.writeAll(fbs.buffered());
-            fbs.end = 0;
         } else {
             try terminal.setColor(.dim);
             try w.writeAll("0%");

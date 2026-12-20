@@ -122,7 +122,9 @@ souci de concision) et indique l'unité de chacune. Les métriques que la platef
 `peak_rss` en octets et le reste correspond à des comptages d'événements.
 
 Les exécutions des différentes commandes sont entrelacées, afin que la dérive
-de charge ou de température les affecte toutes également.
+de charge ou de température les affecte toutes également. `--duration` mesure
+les exécutions propres à chaque commande : le temps des hooks et celui passé
+sur les autres commandes ne comptent pas.
 
 `--export-csv <path>` écrit un CSV au format long (une ligne par commande et métrique, unités de base ; les métriques indisponibles dans l'environnement gardent leur ligne avec `available=false` et des valeurs vides) et
 `--export-markdown <path>` un tableau Markdown avec les statistiques d'horloge relatives à la première commande. `--export-asciidoc <path>` et `--export-orgmode <path>` écrivent le même tableau dans ces formats. Tous les exports sont réécrits après chaque benchmark, comme le document JSON.

@@ -32,6 +32,10 @@ pub const Value = struct {
     value: []const u8,
 };
 
+/// Upper bound on the number of combinations, so an accidental huge sweep
+/// fails before exhausting memory.
+pub const max_combinations: u64 = 1_000_000;
+
 /// Expands the cartesian product of `parameters`: one entry per combination,
 /// in declaration order with the last parameter varying fastest. Without
 /// parameters this is a single empty combination.
@@ -40,6 +44,8 @@ pub fn combinations(
     parameters: []const Parameter,
     step: f64,
 ) ![]const []const Value {
+    if (try combinationCount(parameters, step) > max_combinations) return error.TooManyCombinations;
+
     var result: []const []const Value = try arena.dupe([]const Value, &.{&.{}});
     for (parameters) |parameter| {
         var next: std.ArrayList([]const Value) = .empty;
@@ -64,6 +70,22 @@ pub fn combinations(
         result = try next.toOwnedSlice(arena);
     }
     return result;
+}
+
+/// Number of combinations, computed in floating point; returns
+/// `max_combinations + 1` as soon as it is over the limit (also for
+/// non-finite spans, which would otherwise never end).
+fn combinationCount(parameters: []const Parameter, step: f64) !u64 {
+    var total: f64 = 1;
+    for (parameters) |parameter| {
+        const count: f64 = switch (parameter) {
+            .list => |list| @floatFromInt(list.values.len),
+            .scan => |scan| @floor((scan.max - scan.min) / step) + 1,
+        };
+        total *= count;
+        if (!(total <= @as(f64, @floatFromInt(max_combinations)))) return max_combinations + 1;
+    }
+    return @intFromFloat(total);
 }
 
 fn extend(arena: std.mem.Allocator, combination: []const Value, value: Value) ![]const Value {
@@ -193,6 +215,15 @@ test "label appends the parameter values" {
         .{ .name = "mode", .value = "fast" },
     };
     try std.testing.expectEqualStrings("build (x = 1, mode = fast)", try label(arena, "build", &combination));
+}
+
+test "combinations rejects an excessive parameter space" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+
+    const parameters = [_]Parameter{.{ .scan = .{ .name = "x", .min = 0, .max = 1e9 } }};
+    try std.testing.expectError(error.TooManyCombinations, combinations(arena, &parameters, 1));
 }
 
 test "decimalPlaces counts digits after the point" {

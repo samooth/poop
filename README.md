@@ -122,7 +122,9 @@ measure are omitted. Raw `samples` keep their run order and use base units:
 `wall_time` in nanoseconds, `peak_rss` in bytes and the rest are event counts.
 
 Runs of the different commands are interleaved, so drift in load or
-temperature affects all of them equally.
+temperature affects all of them equally. `--duration` measures each command's
+own runs: hook time and the time spent on the other commands do not count
+towards it.
 
 `--export-csv <path>` writes a long-format CSV (one row per command and metric,
 base units; metrics the environment cannot provide keep their row with
