@@ -1,0 +1,180 @@
+.TH POOP 1 "2026-12-20" "poop 0.1.0" "User Commands"
+.SH NAME
+poop \- compare the performance of commands
+.SH SYNOPSIS
+.B poop
+[\fIoptions\fR] \fIcommand1\fR ... \fIcommandN\fR
+.SH DESCRIPTION
+.B poop
+runs each command repeatedly and compares their performance. On Linux it
+reads hardware counters through
+.BR perf_event_open (2);
+on macOS through the private kperf and kperfdata frameworks (which need
+root). On other platforms it reports wall-clock time, CPU time and peak
+memory only, since hardware counters need a kernel driver or ETW there.
+.PP
+For every command it reports the mean and sample standard deviation, the
+interpolated quartiles and median, the minimum and maximum, the number of
+outliers (modified Z-score based on the median absolute deviation) and,
+relative to the first command, the change with a 95% confidence interval.
+Runs of the different commands are interleaved so drift affects them
+equally.
+.PP
+If the kernel refuses access to the hardware counters, poop warns once and
+keeps measuring the remaining metrics.
+.SH OPTIONS
+.SS Sampling
+.TP
+.BR \-d ", " \-\-duration " \fIms\fR"
+How long to repeatedly sample each command (default: 5000). The duration
+counts each command's own runs, not hook time or the time spent on other
+commands.
+.TP
+.BR \-r ", " \-\-runs " \fIn\fR"
+Run each command exactly \fIn\fR times, disabling duration-based sampling.
+.TP
+.BR \-\-min\-runs " \fIn\fR"
+Minimum samples per command (default: 3).
+.TP
+.BR \-\-max\-runs " \fIn\fR"
+Maximum samples per command (default: 10000).
+.TP
+.BR \-w ", " \-\-warmup " \fIn\fR"
+Unmeasured runs before sampling, e.g. to warm caches (default: 0).
+.SS Parameters
+.TP
+.BR \-P ", " \-\-parameter\-scan " \fIvar\fR \fImin\fR \fImax\fR"
+Benchmark \fI{var}\fR from \fImin\fR to \fImax\fR. Repeat to combine
+parameters (cartesian product).
+.TP
+.BR \-D ", " \-\-parameter\-step\-size " \fIn\fR"
+Step for \fB\-\-parameter\-scan\fR (default: 1).
+.TP
+.BR \-L ", " \-\-parameter\-list " \fIvar\fR \fIa,b,c\fR"
+Benchmark \fI{var}\fR for each comma-separated value.
+.SS Output
+.TP
+.BR \-\-color " \fIwhen\fR"
+Color mode: \fBauto\fR (default), \fBnever\fR or \fBansi\fR.
+.TP
+.BR \-\-style " \fItype\fR"
+Output style: \fBauto\fR (default), \fBbasic\fR, \fBfull\fR, \fBnocolor\fR,
+\fBcolor\fR or \fBnone\fR (no report; exports still work).
+.TP
+.BR \-\-output " \fIwhere\fR"
+Where the measured command's stdout goes: \fBnull\fR (default),
+\fBinherit\fR or a file path (recreated for every run).
+.TP
+.B \-\-show\-output
+Inherit stdout and stderr of the measured command.
+.TP
+.BR \-\-input " \fIwhere\fR"
+Where the measured command's stdin comes from: \fBinherit\fR (default),
+\fBnull\fR or a file path.
+.TP
+.BR \-\-env " \fINAME=VALUE\fR"
+Set an environment variable for the measured command. Repeatable.
+.TP
+.BR \-n ", " \-\-command\-name " \fIname\fR"
+Label for the commands: give it once for all, or once per command.
+.SS Failures
+.TP
+.BR \-f ", " \-\-allow\-failures
+Keep benchmarking when a command exits non-zero.
+.TP
+.BR \-i ", " \-\-ignore\-failure "[=\fIcodes\fR]"
+Like \fB\-f\fR, or only ignore the comma-separated exit codes.
+.SS Exports
+All exports are rewritten after each benchmark.
+.TP
+.BR \-\-export\-json " \fIpath\fR"
+Full results as JSON, with a schema \fBversion\fR, summary statistics with
+units and the raw samples in run order.
+.TP
+.BR \-\-export\-csv " \fIpath\fR"
+One CSV row per command and metric, in base units, with an
+\fBavailable\fR column.
+.TP
+.BR \-\-export\-markdown " \fIpath\fR"
+Markdown table of the wall-clock statistics.
+.TP
+.BR \-\-export\-asciidoc " \fIpath\fR"
+AsciiDoc table of the wall-clock statistics.
+.TP
+.BR \-\-export\-orgmode " \fIpath\fR"
+Emacs org-mode table of the wall-clock statistics.
+.SS Hooks
+Hooks run through the platform shell (\fBsh \-c\fR on Unix,
+\fBcmd /C\fR on Windows), not like the measured command. Each hook may be
+given once (for every command) or once per command, and \fI{var}\fR
+placeholders are substituted in it.
+.TP
+.BR \-\-setup " \fIcmd\fR"
+Run \fIcmd\fR once before the runs of each command.
+.TP
+.BR \-\-prepare " \fIcmd\fR"
+Run \fIcmd\fR before every (warmup and measured) execution.
+.TP
+.BR \-\-conclude " \fIcmd\fR"
+Run \fIcmd\fR after every (warmup and measured) execution.
+.TP
+.BR \-\-cleanup " \fIcmd\fR"
+Run \fIcmd\fR once after the runs of each command, also on failure.
+.SS Miscellaneous
+.TP
+.B \-\-list\-darwin\-events
+List the available CPU performance counter events (macOS only, usually
+requires root).
+.TP
+.BR \-h ", " \-\-help
+Print the usage.
+.TP
+.BR \-V ", " \-\-version
+Print the version.
+.SH EXIT STATUS
+.TP
+.B 0
+Every command was benchmarked successfully.
+.TP
+.B 1
+A benchmarked command failed (unless ignored with \fB\-f\fR or
+\fB\-i\fR), a hook failed, an option was invalid, or a counter or export
+could not be handled.
+.SH EXAMPLES
+Compare two builds:
+.PP
+.RS 4
+.nf
+poop ./build/fast ./build/slow
+.fi
+.RE
+.PP
+Sweep the number of jobs, warming caches first:
+.PP
+.RS 4
+.nf
+poop \-w 1 \-P jobs 1 8 \-D 1 'make \-j {jobs}'
+.fi
+.RE
+.PP
+Benchmark with cold filesystem caches and export the results:
+.PP
+.RS 4
+.nf
+sudo poop \-\-export\-json results.json \\
+    \-\-prepare 'sync; echo 3 > /proc/sys/vm/drop_caches' \\
+    'grep \-R TODO src'
+.fi
+.RE
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+Any non-empty value disables colors (unless \fB\-\-color ansi\fR is given).
+.TP
+.B CLICOLOR_FORCE
+Any non-empty value forces colors.
+.SH SEE ALSO
+.BR hyperfine (1),
+.BR perf (1)
+.PP
+The project lives at https://github.com/samooth/poop.

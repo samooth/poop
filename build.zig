@@ -37,6 +37,7 @@ pub fn build(b: *std.Build) void {
     }
 
     b.installArtifact(exe);
+    b.installFile("doc/poop.1", "share/man/man1/poop.1");
 
     const test_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
