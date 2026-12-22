@@ -17,6 +17,16 @@ those events…), poop prints a warning and keeps benchmarking with the remainin
 
 ![image](https://github.com/andrewrk/poop/assets/106511/6fc9d22b-f95b-46ce-8dc5-d5cecc77c226)
 
+## Install
+
+Prebuilt archives for every supported platform are on the
+[releases page](https://github.com/samooth/poop/releases): Linux (x86,
+x86_64, aarch64, riscv64), macOS (aarch64) and Windows (x86_64). Each archive
+contains the `poop` binary, the man page and the translated readmes.
+
+Building from source with `zig build` also installs the man page and the shell
+completions (see [Building from Source](#building-from-source)).
+
 ## Usage
 
 ```
@@ -78,7 +88,14 @@ and not as root.
 Without `sudo` (or when the counters are unavailable), poop falls back to
 wall-clock time, CPU time and memory.
 
-## JSON export
+## Measurement
+
+Runs of the different commands are interleaved, so drift in load or
+temperature affects all of them equally. `--duration` measures each command's
+own runs: hook time and the time spent on the other commands do not count
+towards it.
+
+## Exports
 
 `--export-json <path>` writes the results of every finished benchmark to a JSON
 document. The file is rewritten after each benchmark, so the results of earlier
@@ -120,11 +137,6 @@ The document carries a schema `version`; each result also includes its `name` (f
 other nine entries for brevity) and states each unit. Metrics the platform cannot
 measure are omitted. Raw `samples` keep their run order and use base units:
 `wall_time` in nanoseconds, `peak_rss` in bytes and the rest are event counts.
-
-Runs of the different commands are interleaved, so drift in load or
-temperature affects all of them equally. `--duration` measures each command's
-own runs: hook time and the time spent on the other commands do not count
-towards it.
 
 `--export-csv <path>` writes a long-format CSV (one row per command and metric,
 base units; metrics the environment cannot provide keep their row with
@@ -250,4 +262,9 @@ statistically significant changes. Hyperfine also uses the first command as the
 reference, but reports plain percentage changes without a confidence interval.
 
 Poop runs on Linux, macOS and Windows (hardware counters are only available on Linux and macOS). On Android the
-sandbox blocks `perf_event_open`, so only wall-clock time and peak memory are reported there.
+sandbox blocks `perf_event_open`, so hardware counters are unavailable there;
+wall-clock time, CPU time and memory are still reported.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

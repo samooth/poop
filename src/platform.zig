@@ -4,8 +4,8 @@ const builtin = @import("builtin");
 
 pub const backend = switch (builtin.os.tag) {
     // Android is Linux, but its sandbox (seccomp/SELinux, perf_event_paranoid)
-    // blocks perf_event_open for apps, so only wall-clock time and peak memory
-    // are reported there.
+    // blocks perf_event_open for apps, so hardware counters are unavailable
+    // there.
     .linux => if (builtin.abi.isAndroid()) @import("portable.zig") else @import("linux.zig"),
     .macos => @import("darwin.zig"),
     else => @import("portable.zig"),

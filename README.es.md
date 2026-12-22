@@ -18,6 +18,16 @@ sin esos eventos…), poop imprime un aviso y sigue midiendo con las métricas r
 
 ![image](https://github.com/andrewrk/poop/assets/106511/6fc9d22b-f95b-46ce-8dc5-d5cecc77c226)
 
+## Instalación
+
+Hay archivos precompilados para todas las plataformas soportadas en la
+[página de releases](https://github.com/samooth/poop/releases): Linux (x86,
+x86_64, aarch64, riscv64), macOS (aarch64) y Windows (x86_64). Cada archivo
+contiene el binario `poop`, la página man y los READMEs traducidos.
+
+Compilar desde el código con `zig build` instala además la man page y las
+completions de shell (ver [Compilar desde el código fuente](#compilar-desde-el-código-fuente)).
+
 ## Uso
 
 ```
@@ -79,7 +89,14 @@ como root.
 Sin `sudo` (o cuando los contadores no están disponibles), poop recurre al
 tiempo de reloj, tiempo de CPU y memoria.
 
-## Exportación JSON
+## Medición
+
+Las ejecuciones de los distintos comandos se intercalan, así la deriva de
+carga o temperatura les afecta por igual. `--duration` mide las ejecuciones
+propias de cada comando: el tiempo de los hooks y el dedicado a otros comandos
+no cuentan.
+
+## Exportaciones
 
 `--export-json <path>` escribe los resultados de cada benchmark terminado en un documento JSON. El fichero se reescribe
 tras cada benchmark, así los resultados de comandos anteriores sobreviven a un fallo posterior.
@@ -120,11 +137,6 @@ El documento lleva una `version` de esquema; cada resultado incluye además su `
 e indica la unidad de cada una. Las métricas que la plataforma no puede medir se omiten. Las `samples` crudas
 conservan el orden de ejecución y usan unidades base: `wall_time` en nanosegundos, `peak_rss` en bytes y el resto son
 recuentos de eventos.
-
-Las ejecuciones de los distintos comandos se intercalan, así la deriva de
-carga o temperatura les afecta por igual. `--duration` mide las ejecuciones
-propias de cada comando: el tiempo de los hooks y el dedicado a otros comandos
-no cuentan.
 
 `--export-csv <path>` escribe un CSV en formato largo (una fila por comando y métrica, unidades base; las métricas que el entorno no puede dar mantienen su fila con `available=false` y valores vacíos) y
 `--export-markdown <path>` una tabla Markdown con las estadísticas de tiempo de reloj relativas al primer comando. `--export-asciidoc <path>` y `--export-orgmode <path>` escriben la misma
@@ -239,4 +251,9 @@ Poop trata el primer comando como referencia y los siguientes relativos a él, y
 como referencia, pero muestra cambios porcentuales simples sin intervalo de confianza.
 
 Poop funciona en Linux, macOS y Windows (los contadores de hardware solo están disponibles en Linux y macOS). En Android
-el sandbox bloquea `perf_event_open`, así que allí solo se informa del tiempo de reloj y de la memoria máxima.
+el sandbox bloquea `perf_event_open`, así que allí no hay contadores de hardware;
+el tiempo de reloj, el tiempo de CPU y la memoria sí se informan.
+
+## Licencia
+
+MIT, ver [LICENSE](LICENSE).

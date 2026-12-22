@@ -18,6 +18,17 @@ ces événements…), poop affiche un avertissement et continue la mesure avec l
 
 ![image](https://github.com/andrewrk/poop/assets/106511/6fc9d22b-f95b-46ce-8dc5-d5cecc77c226)
 
+## Installation
+
+Des archives précompilées pour chaque plateforme prise en charge sont
+disponibles sur la [page des releases](https://github.com/samooth/poop/releases) :
+Linux (x86, x86_64, aarch64, riscv64), macOS (aarch64) et Windows (x86_64).
+Chaque archive contient le binaire `poop`, la page de manuel et les readmes
+traduits.
+
+Compiler depuis les sources avec `zig build` installe aussi la page de manuel
+et les complétions de shell (voir [Compiler depuis les sources](#compiler-depuis-les-sources)).
+
 ## Utilisation
 
 ```
@@ -79,7 +90,14 @@ des artefacts sous votre compte utilisateur et non en tant que root.
 Sans `sudo` (ou lorsque les compteurs ne sont pas disponibles), poop se rabat
 sur le temps d'horloge, le temps CPU et la mémoire.
 
-## Export JSON
+## Mesure
+
+Les exécutions des différentes commandes sont entrelacées, afin que la dérive
+de charge ou de température les affecte toutes également. `--duration` mesure
+les exécutions propres à chaque commande : le temps des hooks et celui passé
+sur les autres commandes ne comptent pas.
+
+## Exports
 
 `--export-json <path>` écrit les résultats de chaque benchmark terminé dans un document JSON. Le fichier est réécrit
 après chaque benchmark, de sorte que les résultats des commandes précédentes survivent à un échec ultérieur.
@@ -120,11 +138,6 @@ Le document porte une `version` de schéma ; chaque résultat inclut aussi son `
 souci de concision) et indique l'unité de chacune. Les métriques que la plateforme ne peut pas mesurer sont omises. Les
 `samples` bruts conservent l'ordre d'exécution et utilisent les unités de base : `wall_time` en nanosecondes,
 `peak_rss` en octets et le reste correspond à des comptages d'événements.
-
-Les exécutions des différentes commandes sont entrelacées, afin que la dérive
-de charge ou de température les affecte toutes également. `--duration` mesure
-les exécutions propres à chaque commande : le temps des hooks et celui passé
-sur les autres commandes ne comptent pas.
 
 `--export-csv <path>` écrit un CSV au format long (une ligne par commande et métrique, unités de base ; les métriques indisponibles dans l'environnement gardent leur ligne avec `available=false` et des valeurs vides) et
 `--export-markdown <path>` un tableau Markdown avec les statistiques d'horloge relatives à la première commande. `--export-asciidoc <path>` et `--export-orgmode <path>` écrivent le même tableau dans ces formats. Tous les exports sont réécrits après chaque benchmark, comme le document JSON.
@@ -238,4 +251,9 @@ lui aussi la première commande comme référence, mais affiche de simples varia
 confiance.
 
 Poop fonctionne sous Linux, macOS et Windows (les compteurs matériels ne sont disponibles que sous Linux et macOS). Sous
-Android, le bac à sable bloque `perf_event_open`, seuls le temps d'horloge et la mémoire maximale sont donc affichés.
+Android, le bac à sable bloque `perf_event_open`, les compteurs matériels n'y sont donc pas
+disponibles ; le temps d'horloge, le temps CPU et la mémoire sont toujours affichés.
+
+## Licence
+
+MIT, voir [LICENSE](LICENSE).

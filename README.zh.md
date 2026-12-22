@@ -17,6 +17,14 @@
 
 ![image](https://github.com/andrewrk/poop/assets/106511/6fc9d22b-f95b-46ce-8dc5-d5cecc77c226)
 
+## 安装
+
+在 [releases 页面](https://github.com/samooth/poop/releases) 提供了所有受支持平台的预编译包：
+Linux（x86、x86_64、aarch64、riscv64）、macOS（aarch64）和 Windows（x86_64）。每个包包含
+`poop` 可执行文件、man 手册页和翻译后的 README。
+
+用 `zig build` 从源码构建还会安装 man 手册页和 shell 补全脚本（见[从源码构建](#从源码构建)）。
+
 ## 用法
 
 ```
@@ -75,7 +83,11 @@ Options:
 
 在没有 `sudo`（或计数器不可用）时，poop 会退回测量实际耗时、CPU 时间和内存。
 
-## JSON 导出
+## 测量
+
+不同命令的运行是交替进行的，因此负载或温度漂移对它们的影响相同。`--duration` 只统计每个命令自己的运行时间，钩子和其他命令占用的时间不计入其中。
+
+## 导出
 
 `--export-json <path>` 把每个完成的基准测试结果写入一个 JSON 文档。每次基准测试后都会重写该文件，因此之前命令的
 结果不会因为后来的失败而丢失。
@@ -114,8 +126,6 @@ Options:
 
 `measurements` 保存每个指标的汇总统计（示例为简洁起见省略了另外九项），并标明单位。平台无法测量的指标会被省略。
 原始 `samples` 保持运行顺序并使用基本单位：`wall_time` 为纳秒，`peak_rss` 为字节，其余为事件计数。
-
-不同命令的运行是交替进行的，因此负载或温度漂移对它们的影响相同。`--duration` 只统计每个命令自己的运行时间，钩子和其他命令占用的时间不计入其中。
 
 `--export-csv <path>` 写出长格式 CSV（每个命令和指标一行，基本单位；环境无法提供的指标保留其行，带有 `available=false` 和空值），`--export-markdown <path>` 写出一个
 Markdown 表格，包含相对于第一个命令的实际耗时统计。`--export-asciidoc <path>` 和 `--export-orgmode <path>` 以这些格式写出相同的表格。所有导出都和 JSON 文档一样在每次基准测试后重写。
@@ -218,4 +228,8 @@ Poop 把第一个命令作为参考，其余命令相对于它，并为每个差
 把第一个命令作为参考，但只显示百分比变化，没有置信区间。
 
 Poop 可在 Linux、macOS 和 Windows 上运行（硬件计数器仅在 Linux 和 macOS 上可用）。在 Android 上沙箱会阻止
-`perf_event_open`，因此只报告实际耗时和峰值内存。
+`perf_event_open`，因此没有硬件计数器；实际耗时、CPU 时间和内存仍会报告。
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。
