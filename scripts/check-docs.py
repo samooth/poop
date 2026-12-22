@@ -57,10 +57,9 @@ def main():
             if other != name and other not in readme:
                 fail(f"{name}: no link to {other}")
 
-        # The first code block is always the Usage block.
         blocks = code_blocks(readme)
-        if not blocks or blocks[0] != usage:
-            fail(f"{name}: the Usage block does not match the CLI usage text")
+        if usage not in blocks:
+            fail(f"{name}: no code block matches the CLI usage text")
         if base_blocks is None:
             base_blocks = blocks
         elif blocks != base_blocks:

@@ -1,5 +1,7 @@
 # Performance Optimizer Observation Platform
 
+[![ci](https://github.com/samooth/poop/actions/workflows/ci.yml/badge.svg)](https://github.com/samooth/poop/actions/workflows/ci.yml)
+
 English · [Español](README.es.md) · [Français](README.fr.md) · [中文](README.zh.md)
 
 Stop flushing your performance down the drain.
@@ -8,14 +10,41 @@ Stop flushing your performance down the drain.
 
 ## Overview
 
-This command line tool uses Linux's `perf_event_open` / macOS's kperf and kperfdata functionality to compare the performance of
-multiple commands with a colorful terminal user interface. On other platforms (e.g. Windows) it falls back to wall-clock
-time, CPU time and peak memory, as hardware counters need a kernel driver or ETW there.
+This command line tool uses Linux's `perf_event_open` / macOS's kperf and kperfdata functionality to
+compare the performance of multiple commands with a colorful terminal user interface. On other
+platforms (e.g. Windows) it falls back to wall-clock time, CPU time and peak memory, as hardware
+counters need a kernel driver or ETW there.
 
-If the kernel refuses access to the hardware counters (containers, a restrictive `perf_event_paranoid`, a CPU without
-those events…), poop prints a warning and keeps benchmarking with the remaining metrics.
+If the kernel refuses access to the hardware counters (containers, a restrictive
+`perf_event_paranoid`, a CPU without those events…), poop prints a warning and keeps benchmarking
+with the remaining metrics.
 
-![image](https://github.com/andrewrk/poop/assets/106511/6fc9d22b-f95b-46ce-8dc5-d5cecc77c226)
+```
+Benchmark 1 (71 runs): /bin/sleep 0.02
+  measurement        mean ± σ                       delta
+  wall_time          21.4ms ± 85.2us               0%
+  user_time           172us ±  412us               0%
+  system_time         986us ±  415us               0%
+  cpu_time           1.16ms ± 77.9us               0%
+  peak_rss           2.35MB ± 3.97KB               0%
+  cpu_cycles          550K  ± 77.0K                0%
+  instructions        319K  ± 57.3                 0%
+  cache_references   24.9K  ±  578                 0%
+  cache_misses       8.57K  ±  275                 0%
+  branch_misses      4.71K  ±  130                 0%
+Benchmark 2 (132 runs): /bin/sleep 0.01
+  measurement        mean ± σ                       delta
+  wall_time          11.4ms ±  124us               ⚡- 46.7% ±  0.2%
+  user_time           396us ±  544us               💩+129.7% ± 84.2%
+  system_time         752us ±  538us               ⚡- 23.7% ± 14.6%
+  cpu_time           1.15ms ± 95.1us                 -  0.9% ±  2.2%
+  peak_rss           2.35MB ± 3.96KB                 -  0.0% ±  0.0%
+  cpu_cycles          547K  ± 87.5K                  -  0.6% ±  4.4%
+  instructions        319K  ± 83.0                   +  0.0% ±  0.0%
+  cache_references   24.9K  ±  726                   -  0.1% ±  0.8%
+  cache_misses       8.63K  ±  342                   +  0.7% ±  1.1%
+  branch_misses      4.68K  ±  161                   -  0.7% ±  0.9%
+```
 
 ## Install
 
@@ -79,11 +108,11 @@ Options:
 
 ```
 
-On macOS, due to the fact we need to resort to private frameworks and talk to the kernel directly to setup the CPU
-counters, you need to use `sudo` and as far as I know there is no way around this (or at least I haven't found any).
-However, to minimise the fallout of running your commands with `sudo`, `poop` will try its best to set the effective
-uid/gid to your user's so that a measured command such as `zig build-exe hello.zig` produces artifacts as your user
-and not as root.
+On macOS, due to the fact we need to resort to private frameworks and talk to the kernel directly to
+setup the CPU counters, you need to use `sudo` and as far as I know there is no way around this (or
+at least I haven't found any). However, to minimise the fallout of running your commands with
+`sudo`, `poop` will try its best to set the effective uid/gid to your user's so that a measured
+command such as `zig build-exe hello.zig` produces artifacts as your user and not as root.
 
 Without `sudo` (or when the counters are unavailable), poop falls back to
 wall-clock time, CPU time and memory.
@@ -131,19 +160,19 @@ commands survive a later failure.
 }
 ```
 
-The document carries a schema `version`; each result also includes its `name` (from `--command-name`) and `parameters` (from `-P`/`-L`) when set.
+The document carries a schema `version`; each result also includes its `name` (from
+`--command-name`) and `parameters` (from `-P`/`-L`) when set.
 
 `measurements` holds the summary statistics per metric (the example omits the
 other nine entries for brevity) and states each unit. Metrics the platform cannot
 measure are omitted. Raw `samples` keep their run order and use base units:
 `wall_time` in nanoseconds, `peak_rss` in bytes and the rest are event counts.
 
-`--export-csv <path>` writes a long-format CSV (one row per command and metric,
-base units; metrics the environment cannot provide keep their row with
-`available=false` and empty values) and `--export-markdown <path>` a Markdown table with the wall-clock
-statistics relative to the first command. `--export-asciidoc <path>` and `--export-orgmode <path>` write the same
-table in those formats. All exports are rewritten after each benchmark, like
-the JSON document.
+`--export-csv <path>` writes a long-format CSV (one row per command and metric, base units; metrics
+the environment cannot provide keep their row with `available=false` and empty values) and
+`--export-markdown <path>` a Markdown table with the wall-clock statistics relative to the first
+command. `--export-asciidoc <path>` and `--export-orgmode <path>` write the same table in those
+formats. All exports are rewritten after each benchmark, like the JSON document.
 
 ## Statistics
 
@@ -199,7 +228,7 @@ statistics. Example benchmarking with cold filesystem caches:
 sudo poop --prepare 'sync; echo 3 > /proc/sys/vm/drop_caches' 'grep -R TODO src'
 ```
 
-## Building from Source
+## Building from source
 
 Tested with [Zig](https://ziglang.org/) `0.16.0` and `0.17.0`.
 
@@ -261,9 +290,9 @@ to it, and estimates a 95% confidence interval for each delta, marking only the
 statistically significant changes. Hyperfine also uses the first command as the
 reference, but reports plain percentage changes without a confidence interval.
 
-Poop runs on Linux, macOS and Windows (hardware counters are only available on Linux and macOS). On Android the
-sandbox blocks `perf_event_open`, so hardware counters are unavailable there;
-wall-clock time, CPU time and memory are still reported.
+Poop runs on Linux, macOS and Windows (hardware counters are only available on Linux and macOS). On
+Android the sandbox blocks `perf_event_open`, so hardware counters are unavailable there; wall-clock
+time, CPU time and memory are still reported.
 
 ## License
 
