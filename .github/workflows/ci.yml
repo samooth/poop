@@ -23,6 +23,10 @@ jobs:
     - name: Format check
       run: zig fmt --check src build.zig tests
 
+    - name: Check the documentation
+      if: matrix.target == 'x86_64-linux'
+      run: python3 scripts/check-docs.py
+
     - name: Build
       run: zig build -Doptimize=ReleaseSafe -Dtarget=${{ matrix.target }}
 
