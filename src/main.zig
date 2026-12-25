@@ -563,6 +563,71 @@ fn resolveHook(
     return try param.substitute(arena, hook, combination);
 }
 
+/// True when `name` has no path separator and is not an executable on `$PATH`.
+fn isBareUnresolved(
+    io: std.Io,
+    arena: std.mem.Allocator,
+    name: []const u8,
+    environ_map: *const std.process.Environ.Map,
+) bool {
+    if (std.mem.indexOfScalar(u8, name, '/') != null or std.mem.indexOfScalar(u8, name, '\\') != null) return false;
+    const path = environ_map.get("PATH") orelse return true;
+    var it = std.mem.splitScalar(u8, path, ':');
+    while (it.next()) |dir| {
+        if (dir.len == 0) continue;
+        const candidate = std.fs.path.join(arena, &.{ dir, name }) catch return false;
+        if (pathExists(io, candidate)) return false;
+        // Windows executables usually carry an extension.
+        if (builtin.os.tag == .windows) {
+            var exe_buffer: [std.fs.max_path_bytes]u8 = undefined;
+            const with_exe = std.fmt.bufPrint(&exe_buffer, "{s}.exe", .{candidate}) catch return false;
+            if (pathExists(io, with_exe)) return false;
+        }
+    }
+    return true;
+}
+
+/// True when `path` exists. A relative path is treated as nonexistent (PATH
+/// entries are absolute in practice), and the check opens and closes the file
+/// rather than calling `accessAbsolute`, which panics on some Windows syscall
+/// statuses instead of returning an error.
+fn pathExists(io: std.Io, path: []const u8) bool {
+    if (!std.fs.path.isAbsolute(path)) return false;
+    const file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return false;
+    file.close(io);
+    return true;
+}
+
+/// Runs one measurement and turns a spawn failure into a clean, actionable
+/// message instead of a Zig error trace. A command that cannot be executed is
+/// almost always a wrong path or a command that was split into several
+/// arguments (each argument is a separate command), so the message names the
+/// offending command and explains the quoting rule.
+fn measureOrExit(
+    io: std.Io,
+    arena: std.mem.Allocator,
+    backend: *Backend,
+    command: *const Command,
+    w: *std.Io.Writer,
+    discarded: *?usize,
+    run_options: RunOptions,
+    environ_map: *const std.process.Environ.Map,
+) anyerror!std.process.Child.Term {
+    return backend.measure(command.argv, w, discarded, run_options) catch |err| switch (err) {
+        error.FileNotFound, error.AccessDenied => {
+            const name = command.argv[0];
+            std.debug.print("error: cannot execute '{s}': {s}\n", .{ command.raw_cmd, @errorName(err) });
+            if (isBareUnresolved(io, arena, name, environ_map)) {
+                std.debug.print("hint: '{s}' is not an executable on $PATH. If it was meant as an argument, the command was split: quote the whole command (e.g. 'poop -- \"/usr/bin/echo hi\"') or wrap it in a shell (e.g. 'poop -- \"sh -c \\\"/usr/bin/echo hi\\\"\"')\n", .{name});
+            } else {
+                std.debug.print("hint: check the path, or quote the command if it contains arguments (e.g. 'poop -- \"/usr/bin/echo hi\"')\n", .{});
+            }
+            std.process.exit(1);
+        },
+        else => return err,
+    };
+}
+
 pub fn main(init: std.process.Init.Minimal) !void {
     const gpa = std.heap.c_allocator;
     var arena_instance = std.heap.ArenaAllocator.init(gpa);
@@ -997,7 +1062,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 var stderr_buffer: [4096]u8 = undefined;
                 var w = std.Io.Writer.fixed(&stderr_buffer);
                 var discarded: ?usize = null;
-                const term = try backend.measure(command.argv, &w, &discarded, run_options);
+                const term = try measureOrExit(io, arena, &backend, command, &w, &discarded, run_options, &environ_map);
                 try runHook(io, command.hooks.conclude, "conclude");
 
                 switch (term) {
@@ -1048,7 +1113,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             var stderr_buffer: [4096]u8 = undefined;
             var w = std.Io.Writer.fixed(&stderr_buffer);
             var discarded: ?usize = null;
-            const term = try backend.measure(command.argv, &w, &discarded, run_options);
+            const term = try measureOrExit(io, arena, &backend, command, &w, &discarded, run_options, &environ_map);
             try runHook(io, command.hooks.conclude, "conclude");
 
             switch (term) {
@@ -2124,6 +2189,41 @@ test "parseCmd yields nothing for an empty command" {
 
     try parseCmd(arena, &argv, "  \t ");
     try std.testing.expectEqual(@as(usize, 0), argv.items.len);
+}
+
+test "isBareUnresolved resolves absolute paths and PATH entries" {
+    var arena_instance = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_instance.deinit();
+    const arena = arena_instance.allocator();
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    const io = threaded.io();
+
+    // A temp directory holding one executable, used as the only PATH entry so
+    // the test does not depend on POSIX paths existing on Windows. The path
+    // must be absolute: accessAbsolute requires it.
+    var cwd_buffer: [4096]u8 = undefined;
+    const cwd = std.c.getcwd(&cwd_buffer, cwd_buffer.len) orelse return error.TestUnexpectedResult;
+    const bin_dir = try std.fs.path.join(arena, &.{ std.mem.sliceTo(cwd, 0), ".zig-cache-test-bin" });
+    try std.Io.Dir.cwd().createDirPath(io, bin_dir);
+    const executable = try std.fs.path.join(arena, &.{ bin_dir, "tool" });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = executable, .data = "x" });
+    if (builtin.os.tag == .windows) {
+        const exe = try std.fs.path.join(arena, &.{ bin_dir, "tool.exe" });
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = exe, .data = "x" });
+    }
+    defer std.Io.Dir.cwd().deleteTree(io, bin_dir) catch {};
+
+    var environ_map: std.process.Environ.Map = .init(std.testing.allocator);
+    defer environ_map.deinit();
+    try environ_map.put("PATH", bin_dir);
+
+    // An absolute path that exists is resolved, and so is a bare name found
+    // on PATH; an unknown bare name is not.
+    try std.testing.expect(!isBareUnresolved(io, arena, executable, &environ_map));
+    try std.testing.expect(!isBareUnresolved(io, arena, "tool", &environ_map));
+    try std.testing.expect(isBareUnresolved(io, arena, "definitely-not-a-real-binary-xyz", &environ_map));
+    // A name with a separator is never "bare": the caller decides what to do.
+    try std.testing.expect(!isBareUnresolved(io, arena, "/no/such/binary", &environ_map));
 }
 
 test "structFieldNames lists every struct field" {
